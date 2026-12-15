@@ -10,7 +10,7 @@
  * PM4 reads (DRAM, modes 0x0018 and 0x0818): a blind read (ld -, PM4) takes the PMC address and mode; each read
  * returns the DRAM word at the current address, then applies the increment.  A PM4 read at word 0x042A or 0x2789 is
  * refused: Genesis Plus GX treats a zero PM4 read at these addresses as an idle loop and suspends the SSP.
- * Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
+ * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #define _POSIX_C_SOURCE 200809L

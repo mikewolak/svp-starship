@@ -2,7 +2,7 @@
  * mkrom.c -- cartridge image finisher: pads the image with zero bytes to a power-of-two size of at least 256 KB,
  * writes the ROM end address (size - 1) at 0x1A4 and the header checksum at 0x18E (16-bit sum of the big-endian words
  * from 0x200 to the end).
- * Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
+ * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #include <errno.h>

@@ -1,6 +1,6 @@
 /*
  * cli.c -- command-line conventions shared by the host tools (see cli.h).
- * Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
+ * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #include <stdarg.h>
@@ -17,7 +17,7 @@ void cli_help(void) { help_fn(); exit(0); }
 
 void cli_version(void)
 {
-    printf("%s (svp-teapot) %s\n", cli_prog, PROG_VERSION);
+    printf("%s (svp-starship) %s\n", cli_prog, PROG_VERSION);
     printf("Copyright (C) 2026 Mike Wolak, EPROM Foundry Inc.\n");
     printf("License GPLv3: GNU GPL version 3 <https://gnu.org/licenses/gpl.html>.\n");
     printf("This is free software: you are free to change and redistribute it.\n");

@@ -1,7 +1,7 @@
 /*
- * cli.h -- command-line conventions shared by the host tools of svp-teapot (GNU program form: --help, --version,
+ * cli.h -- command-line conventions shared by the host tools of svp-starship (GNU program form: --help, --version,
  * diagnostics "PROG: message" on standard error, exit status 1 for an invalid command line).
- * Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
+ * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #ifndef CLI_H

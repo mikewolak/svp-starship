@@ -126,7 +126,7 @@ exc_show:
 
 | DMA start: void dma_go(uint32_t cmd) writes the command to the VDP control port; its second word starts the DMA.
 | It runs from the cartridge (section .text): the 68000's fetch pulses during a DMA then address the cartridge, and
-| svp_cart.v (umdkv2-svp) keeps the DMA data on the bus through them; fetches to work RAM there end that hold and the
+| the cartridge keeps the DMA data on the bus through them; fetches to work RAM there end that hold and the
 | VDP reads the undriven bus as 0xFFFF (blocks of colour 15 on the cart, with this routine in work RAM).
 | The 68000's first fetch after a DMA from the cartridge can come back wrong (on the cart: illegal instructions at the
 | word two after the DMA-starting MOVE.L Dn,(An)).  Here that word is the immediate operand of ORI.B #imm,D1: whatever
