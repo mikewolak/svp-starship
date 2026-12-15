@@ -129,8 +129,9 @@ exc_show:
 | the cartridge keeps the DMA data on the bus through them; fetches to work RAM there end that hold and the
 | VDP reads the undriven bus as 0xFFFF (blocks of colour 15 on the cart, with this routine in work RAM).
 | The 68000's first fetch after a DMA from the cartridge can come back wrong (on the cart: illegal instructions at the
-| word two after the DMA-starting MOVE.L Dn,(An)).  Here that word is the immediate operand of ORI.B #imm,D1: whatever
-| is read, only the scratch register D1 changes.
+| word two after the DMA-starting MOVE.L Dn,(An)); a hang with the interrupts masked in that place suggests that the
+| fetch after it can be wrong too.  Here both words are the immediate operand of ORI.L #imm,D1: whatever is read,
+| only the scratch register D1 changes.
         .text
         .even
         .globl  dma_go
@@ -138,7 +139,7 @@ dma_go:
         move.l  4(%sp), %d0
         movea.l #0xC00004, %a0
         move.l  %d0, (%a0)              | the DMA starts at the second word
-        ori.b   #0, %d1                 | its immediate: the first fetch after the DMA
+        ori.l   #0, %d1                 | its two immediate words: the first two fetches after the DMA
         nop
         nop
         rts
