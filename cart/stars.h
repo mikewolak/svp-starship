@@ -8,14 +8,17 @@
 
 #include <stdint.h>
 
-#define STARS          61          /* sprites 19..79 of the 80 in H40 */
-#define STAR_PAT       385u        /* far, middle, near patterns at 385..387 */
+#define STARS          53          /* sprites 27..79 of the 80 in H40 */
+#define STAR_PAT       385u        /* far, middle, near dots at 385..387 */
+#define STREAK_PAT     432u        /* streaks: 16 short (2 x 2 cells) from 432, 16 long (4 x 4) from 496, to 751 */
 
-/* projection tables and the first stars */
+/* projection tables, streak patterns (written to VRAM through the VDP data port at pattern STREAK_PAT) and the
+ * first stars */
 void stars_init(void);
 
-/* the field moved by `frames` frames (60 a second) and written as sprites first .. first + STARS - 1 of the sprite
- * table image sat (4 words a sprite; the link words are left as they are); poll is called after every 8 stars */
-void stars_step(unsigned frames, uint16_t *sat, unsigned first, void (*poll)(void));
+/* the field moved by `frames` frames at `speed` depth units a frame (Q8) and written as sprites first ..
+ * first + STARS - 1 of the sprite table image sat (4 words a sprite; the link bits are kept); poll is called after
+ * every 8 stars */
+void stars_step(unsigned frames, int32_t speed, uint16_t *sat, unsigned first, void (*poll)(void));
 
 #endif

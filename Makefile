@@ -18,7 +18,7 @@ B         = gen
 T         = tools
 
 # scene frames checked by make check (all 512 with CHECK_FRAMES="$$(seq 0 511)")
-CHECK_FRAMES = $$(seq 0 511)
+CHECK_FRAMES = $$(seq 0 636)
 # emulator frames captured by make shots (60 a second)
 SHOT_FRAMES = 60 90 120 150 180 240 300 360 420 480 540 600
 SHOT_RUN    = 620
@@ -53,7 +53,7 @@ $(B)/iram.inc: $(B)/iram.raw $(B)/mkmodel
 $(B)/crt0.o: cart/crt0.s
 	@mkdir -p $(B)
 	$(M68K)gcc -m68000 -c -x assembler-with-cpp -DHDR_SERIAL='"MK-1229 "' -o $@ cart/crt0.s
-$(B)/main.o: cart/main.c cart/scene.h cart/stars.h
+$(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/main.c
 $(B)/scene.o: cart/scene.c cart/scene.h $(B)/ship.h
@@ -62,8 +62,14 @@ $(B)/scene.o: cart/scene.c cart/scene.h $(B)/ship.h
 $(B)/stars.o: cart/stars.c cart/stars.h cart/scene.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/stars.c
-$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o cart/cart.ld
-	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o -lgcc
+$(B)/flight.o: cart/flight.c cart/flight.h cart/scene.h
+	@mkdir -p $(B)
+	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/flight.c
+$(B)/sound.o: cart/sound.c cart/sound.h
+	@mkdir -p $(B)
+	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/sound.c
+$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(B)/flight.o $(B)/sound.o cart/cart.ld
+	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(B)/flight.o $(B)/sound.o -lgcc
 	$(M68K)objcopy -O binary $(B)/m68k.elf $@
 $(B)/cart.raw: $(B)/m68k.bin cart/demo.s cart/common.inc $(B)/addr.inc $(B)/model.inc $(B)/iram.inc
 	$(SSP16AS) asm -I $(B) -b $(B)/m68k.bin -l $(B)/demo.lst -o $@ cart/demo.s

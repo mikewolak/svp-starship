@@ -28,7 +28,7 @@ static uint16_t dram[DRAM_WORDS], prog[0x10000];
 static void help(void)
 {
     printf("Usage: %s [OPTION]... IMAGE\n", cli_prog);
-    printf("Write the mailbox of a scene frame into an SVP DRAM image, render a command\n");
+    printf("Write the mailbox of a test attitude into an SVP DRAM image, render a command\n");
     printf("from the mailbox as the SSP program of the cartridge IMAGE does, or write a\n");
     printf("frame buffer as a picture.\n\n");
     printf("Files:\n");
@@ -36,7 +36,7 @@ static void help(void)
     printf("  -o FILE        write the 128 KB SVP DRAM image at the end\n");
     printf("  -p FILE        write buffer B (option -b) as a 128 x 96 PPM picture\n\n");
     printf("Steps, in this order:\n");
-    printf("  -w F           write the mailbox of scene frame F (0..%u)\n", (unsigned)NFRAMES - 1u);
+    printf("  -w F           write the mailbox of test attitude F (0..%u)\n", (unsigned)NTEST - 1u);
     printf("  -k K           render command K (1..65535) into buffer K & 1\n");
     printf("  -b B           buffer of the picture, 0 or 1 (default 0)\n\n");
     printf("Messages:\n");
@@ -222,8 +222,8 @@ int main(int argc, char **argv)
         case 'i': in = optarg; break;
         case 'o': out = optarg; break;
         case 'p': ppm = optarg; break;
-        case 'w': if (!cli_number(optarg, &frame) || frame < 0 || frame >= NFRAMES)
-                      cli_usage("invalid scene frame '%s'", optarg);
+        case 'w': if (!cli_number(optarg, &frame) || frame < 0 || frame >= NTEST)
+                      cli_usage("invalid test attitude '%s'", optarg);
                   break;
         case 'k': if (!cli_number(optarg, &k) || k < 1 || k > 0xFFFF) cli_usage("invalid command '%s'", optarg);
                   break;
@@ -243,7 +243,9 @@ int main(int argc, char **argv)
     if (in) load(in, dram, DRAM_WORDS, 1);
     if (frame >= 0) {
         int16_t mb[MBOX_WORDS];
-        scene_frame((unsigned)frame, mb);
+        struct attitude at;
+        scene_test((unsigned)frame, &at);
+        scene_frame(&at, mb);
         for (i = 0; i < MBOX_WORDS; i++) dram[MBOX_BASE + i] = (uint16_t)mb[i];
         if (!quiet) printf("frame %ld: view written\n", frame);
     }

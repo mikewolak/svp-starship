@@ -3,22 +3,24 @@
  * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  *
- * Model axes: x right, y up, z forward (the nose at +z); radius 1 = 16384 (tools/mkmodel.c).  The ship's attitude is
- * A = Ry(yaw) Rx(pitch) Rz(roll), from model to world, with
- *   roll  = 0.40 sin(2 pi f / 512),  yaw = 0.12 cos(4 pi f / 512),  pitch = 0.08 sin(6 pi f / 512)   (radians)
- * The camera is behind the ship and above it, looking forward and down by TILT: the world directions of screen right,
- * screen up and toward the viewer are e0 = (1, 0, 0), e1 = (0, cos TILT, sin TILT), e2 = (0, sin TILT, -cos TILT).
- * Rows r_i = e_i A in model space give the orthographic view: window x = r0 . p, row = -(r1 . p), K pixels to the
- * model radius, centred at (OX, OY) of the 128 x 96 window; the SSP computes hi(2 v M) per term (cart/iram.s), so
- * M = row x K x 256 (model Q14 to 9.7 pixels).  Every product of two Q14 values is divided by 16384 with truncation
- * toward zero, on the 68000 and on the host alike; sin and cos of the attitude angles are the series
- * s = t - t^3 / 6, c = 1 - t^2 / 2 + t^4 / 24 in Q14, with 1 / 6 and 1 / 24 as the Q14 factors 2731 and 683.
+ * Model axes: x right, y up, z forward (the nose at +z); radius 1 = 16384 (tools/mkmodel.c).  The ship's attitude
+ * (struct attitude) gives A = Ry(yaw) Rx(pitch) Rz(roll), from model to world.  The camera is behind the ship and
+ * above it, looking forward and down by TILT: the world directions of screen right, screen up and toward the viewer
+ * are e0 = (1, 0, 0), e1 = (0, cos TILT, sin TILT), e2 = (0, sin TILT, -cos TILT).  Rows r_i = e_i A in model space
+ * give the orthographic view: window x = r0 . p, row = -(r1 . p), K pixels to the model radius, centred at (OX, OY)
+ * of the 128 x 96 window; the SSP computes hi(2 v M) per term (cart/iram.s), so M = row x K x 256 (model Q14 to 9.7
+ * pixels).  Every product of two Q14 values is divided by 16384 with truncation toward zero, on the 68000 and on the
+ * host alike; sin and cos of the attitude angles are the series s = t - t^3 / 6, c = 1 - t^2 / 2 + t^4 / 24 in Q14,
+ * with 1 / 6 and 1 / 24 as the Q14 factors 2731 and 683.
  * Mailbox words 8..10: the light direction in model space, Lm = LE0 r0 + LE1 r1 + LE2 r2 (LE fixed in eye space, from
  * the upper left front); 11..13: r2, the direction toward the viewer in model space; 14..: the parts in their table
  * order (tools/mkmodel.c), the painter's order for this view.
- * The window moves on the screen as the ship turns: left = 96 + 48 cos(2 pi f / 512), top = 76 + 10 sin(4 pi f / 512),
- * so the ship drifts toward the side its wings bank to.
+ * Test attitudes (tools/tref.c, make check): t < 512 the scripted flight roll = 0.40 sin(2 pi t / 512), yaw =
+ * 0.12 cos(4 pi t / 512), pitch = 0.08 sin(6 pi t / 512); t = 512 + 25 i + 5 j + k the grid point (roll, yaw, pitch) =
+ * (g_i ROLL_MAX, g_j YAW_MAX, g_k PITCH_MAX), g = -1, -1/2, 0, 1/2, 1.  Every attitude within the limits lies inside
+ * the box of the grid; the window bounds are checked on all of them.
  */
+
 #include "scene.h"
 #include "ship.h"
 
@@ -39,7 +41,7 @@ const uint16_t scene_cram[64] = {
     0, RGB(1, 1, 2), RGB(1, 2, 2), RGB(2, 2, 3), RGB(2, 3, 4), RGB(3, 4, 4), RGB(4, 4, 5), RGB(4, 5, 6), RGB(5, 6, 7),
     RGB(2, 0, 0), RGB(3, 1, 0), RGB(4, 1, 0), RGB(5, 2, 0), RGB(6, 2, 0), RGB(7, 3, 0), RGB(7, 4, 1),
     0, RGB(3, 3, 3), RGB(5, 5, 5), RGB(7, 7, 7), RGB(7, 7, 2), RGB(7, 4, 0), RGB(6, 1, 0), RGB(7, 7, 5),
-    0, 0, 0, 0, 0, 0, 0, 0,
+    RGB(7, 0, 1), RGB(7, 3, 5), RGB(7, 7, 7), 0, 0, 0, 0, 0,
     0, RGB(7, 7, 7), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 const int16_t scene_sin[256] = {
@@ -84,34 +86,23 @@ static void sincos(int32_t t, int32_t *s, int32_t *c)
     *c = 16384 - t2 / 2 + qm(qm(t2, t2), 683);
 }
 
-/* m = a b, 3 x 3, Q14 */
-static void mul3(int32_t m[3][3], int32_t a[3][3], int32_t b[3][3])
+void scene_frame(const struct attitude *at, int16_t mb[MBOX_WORDS])
 {
-    unsigned i, j;
-    for (i = 0; i < 3u; i++)
-        for (j = 0; j < 3u; j++) m[i][j] = qm(a[i][0], b[0][j]) + qm(a[i][1], b[1][j]) + qm(a[i][2], b[2][j]);
-}
-
-void scene_frame(unsigned f, int16_t mb[MBOX_WORDS])
-{
-    uint16_t ph = (uint16_t)(f << 7);
-    int32_t sr, cr, sy, cy, sp, cp, ry[3][3], rx[3][3], rz[3][3], t[3][3], a[3][3], r[3][3];
-    static const int32_t e[3][3] = { { 16384, 0, 0 }, { 0, CT, ST }, { 0, ST, -CT } };
+    int32_t sr, cr, sy, cy, sp, cp, t2[2], a[3][3], r[3][3];
     unsigned i, k;
-    sincos(qm(6554, scene_fsin(ph)), &sr, &cr);
-    sincos(qm(1966, scene_fsin((uint16_t)(2u * ph + 16384u))), &sy, &cy);
-    sincos(qm(1311, scene_fsin((uint16_t)(3u * ph))), &sp, &cp);
-    rz[0][0] = cr; rz[0][1] = -sr; rz[0][2] = 0; rz[1][0] = sr; rz[1][1] = cr; rz[1][2] = 0;
-    rz[2][0] = 0; rz[2][1] = 0; rz[2][2] = 16384;
-    rx[0][0] = 16384; rx[0][1] = 0; rx[0][2] = 0; rx[1][0] = 0; rx[1][1] = cp; rx[1][2] = -sp;
-    rx[2][0] = 0; rx[2][1] = sp; rx[2][2] = cp;
-    ry[0][0] = cy; ry[0][1] = 0; ry[0][2] = sy; ry[1][0] = 0; ry[1][1] = 16384; ry[1][2] = 0;
-    ry[2][0] = -sy; ry[2][1] = 0; ry[2][2] = cy;
-    mul3(t, rx, rz);
-    mul3(a, ry, t);
-    for (i = 0; i < 3u; i++)
-        for (k = 0; k < 3u; k++) r[i][k] = qm(e[i][0], a[0][k]) + qm(e[i][1], a[1][k]) + qm(e[i][2], a[2][k]);
+    sincos(at->roll, &sr, &cr);
+    sincos(at->yaw, &sy, &cy);
+    sincos(at->pitch, &sp, &cp);
+    /* T = Rx Rz: rows (cr, -sr, 0), (cp sr, cp cr, -sp), (sp sr, sp cr, cp); A = Ry T: rows cy T0 + sy T2, T1,
+     * cy T2 - sy T0 */
+    t2[0] = qm(sp, sr); t2[1] = qm(sp, cr);
+    a[0][0] = qm(cy, cr) + qm(sy, t2[0]); a[0][1] = qm(cy, -sr) + qm(sy, t2[1]); a[0][2] = qm(sy, cp);
+    a[1][0] = qm(cp, sr); a[1][1] = qm(cp, cr); a[1][2] = -sp;
+    a[2][0] = qm(-sy, cr) + qm(cy, t2[0]); a[2][1] = qm(-sy, -sr) + qm(cy, t2[1]); a[2][2] = qm(cy, cp);
     for (k = 0; k < 3u; k++) {
+        r[0][k] = a[0][k];
+        r[1][k] = qm(CT, a[1][k]) + qm(ST, a[2][k]);
+        r[2][k] = qm(ST, a[1][k]) + qm(-CT, a[2][k]);
         mb[k] = (int16_t)qm(r[0][k], K);
         mb[4u + k] = (int16_t)-qm(r[1][k], K);
         mb[8u + k] = (int16_t)(qm(LE0, r[0][k]) + qm(LE1, r[1][k]) + qm(LE2, r[2][k]));
@@ -122,19 +113,32 @@ void scene_frame(unsigned f, int16_t mb[MBOX_WORDS])
     for (i = 0; i < SCENE_NPART; i++) mb[14u + i] = (int16_t)i;
 }
 
-void scene_place(unsigned f, const int16_t mb[MBOX_WORDS], int16_t *left, int16_t *top, int16_t eng[2][2])
+void scene_test(unsigned t, struct attitude *a)
 {
-    uint16_t ph = (uint16_t)(f << 7);
+    if (t < NSCRIPT) {
+        uint16_t ph = (uint16_t)(t << 7);
+        a->roll = (int16_t)qm(ROLL_MAX, scene_fsin(ph));
+        a->yaw = (int16_t)qm(YAW_MAX, scene_fsin((uint16_t)(2u * ph + 16384u)));
+        a->pitch = (int16_t)qm(1311, scene_fsin((uint16_t)(3u * ph)));
+    } else {
+        static const int16_t g[5] = { -2, -1, 0, 1, 2 };
+        t -= NSCRIPT;
+        a->roll = (int16_t)(g[t / 25u] * ROLL_MAX / 2);
+        a->yaw = (int16_t)(g[t / 5u % 5u] * YAW_MAX / 2);
+        a->pitch = (int16_t)(g[t % 5u] * PITCH_MAX / 2);
+    }
+}
+
+void scene_points(const int16_t mb[MBOX_WORDS], int16_t pt[4][2])
+{
     unsigned i, k;
-    *left = (int16_t)(96 + ((48 * (int32_t)scene_fsin((uint16_t)(ph + 16384u))) >> 14));
-    *top = (int16_t)(76 + ((10 * (int32_t)scene_fsin((uint16_t)(2u * ph))) >> 14));
-    for (i = 0; i < 2u; i++) {
+    for (i = 0; i < 4u; i++) {
         int32_t x = 0, y = 0;
         for (k = 0; k < 3u; k++) {
-            x += (int32_t)ship_engine[i][k] * mb[k];
-            y += (int32_t)ship_engine[i][k] * mb[4u + k];
+            x += (int32_t)ship_point[i][k] * mb[k];
+            y += (int32_t)ship_point[i][k] * mb[4u + k];
         }
-        eng[i][0] = (int16_t)(((x >> 15) + mb[3]) >> 7);
-        eng[i][1] = (int16_t)(((y >> 15) + mb[7]) >> 7);
+        pt[i][0] = (int16_t)(((x >> 15) + mb[3]) >> 7);
+        pt[i][1] = (int16_t)(((y >> 15) + mb[7]) >> 7);
     }
 }

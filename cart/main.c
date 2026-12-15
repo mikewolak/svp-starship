@@ -3,17 +3,27 @@
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * Commands k = 2, 3, ... to the SSP through XST (0xA15000): one frame of the ship each.  Before command k the view of
- * its scene frame (cart/scene.c) is written to the mailbox in the SVP DRAM (0x30E000); while the SSP renders frame
- * k + 1 into one buffer, the 68000 copies frame k from the other by DMA.
+ * the ship at its attitude (cart/scene.c) is written to the mailbox in the SVP DRAM (0x30E000); while the SSP renders
+ * frame k + 1 into one buffer, the 68000 copies frame k from the other by DMA.
+ *
+ * Control (pad 1, 3 buttons, read once a frame): the D-pad flies the ship (cart/flight.c), A or B fires the lasers, C
+ * drives the star speed to hyperspace.  Sound: cart/sound.c.
  *
  * Display: H40 (320 x 224), backdrop black.  Plane A (64 x 32 cells) holds the ship's window, 128 x 96 pixels in
  * cells 0..15 x 0..11, high priority, palette line 1; elsewhere the blank pattern.  The plane is scrolled so that the
- * window's top left is at (left, top) of cart/scene.c scene_place.  Plane B shows the blank pattern everywhere.
+ * window's top left is at the flight position.  Plane B shows the blank pattern everywhere.
  * Sprites (80, linked in order): 0..7 "FPS dd.d", 8..16 "SSP ddd L", 17..18 the engine flames (high priority, over
- * the ship), 19..79 the stars (cart/stars.c, low priority, under the ship).
+ * the ship; 1 x 2 cells and longer from hyperspace level 2), 19..26 the laser bolts, 27..79 the stars (cart/stars.c);
+ * bolts and stars low priority, under the ship.
+ * Bolts fly toward a vanishing point 1.6 model radii ahead of the ship's nose at the time they are fired: a bolt at
+ * distance factor s (cart/flight.c) is drawn at vp + (start - vp) s / 256,
+ * 7 x 7 pixels for s over 180, 3 x 3 over 110, else 3 pixels, red with a pink ring and a white core.
+ * The star colours (palette line 2, entries 1..3) move from grey and white to blue with the hyperspace level h (0..8):
+ * each channel a + (b - a) h / 8, written in the blank window when h changes.
  * VRAM: pattern sets of 192 patterns (6 KB) at 0x0000 (frame parity 0) and 0x1800 (parity 1); the blank pattern 384
- * (0x3000), the star patterns 385..387, the flame patterns 388..390, the font from pattern 400 (0x3200); name tables
- * 0xC000 / 0xD000 (plane A by parity), 0xE000 (plane B); sprite table 0xF000, H scroll table 0xF400.
+ * (0x3000), the star dots 385..387, the flames 388..390, the bolts 391..393, the long flames 394..399 (two cells
+ * each), the font from pattern 400 (0x3200), the streaks 432..751; name tables 0xC000 / 0xD000 (plane A by parity),
+ * 0xE000 (plane B); sprite table 0xF000, H scroll table 0xF400.
  *
  * The SSP's frame buffers are linear rows of 128 DRAM words (svpdoc.txt "cell arrange 1"), buffer b at word offset
  * 64 b, of which the window uses 32 words (128 pixels): read at 0x390000 + band * 0x2000 + 2 b * 0x800, a 32-row band
@@ -24,25 +34,26 @@
  *
  * The blank window is lengthened by the H-interrupt (crt0.s hint): when armed, the display is switched off after line
  * 215, so lines 216..261 are blank; the 8 lines 216..223 show the backdrop.  In the first blank window of a frame's
- * period: the sprite table image (640 bytes, 68000 RAM) and the three bands of
- * frame k (6 KB) are copied by DMA, the name table of plane A is switched to the set of frame k, and the scroll
- * values of frame k are written.  Pacing: a frame is shown for `period` vertical blanks (1: 60 frames a second).  For
- * the first 120 frames the period stays 1; after them an answer after the end of a period doubles it (at most 2) and
- * counts a late answer; 5 s of vertical blanks without a late answer halve it again.  After the copy the command for
- * frame k + 1 is issued; while the SSP renders it, the 68000 computes its sprites and the mailbox of the frame
- * after it.  A late answer is one that arrives after the vertical blank that copies its frame.  The scene and the stars advance
- * by `period` frames a frame, so the speed of the flight is constant.  A copy that ends after the vertical blank
- * (V counter below 0xE0) is counted in dma_late.
+ * period: the sprite table image (640 bytes, 68000 RAM) and the three bands of frame k (6 KB) are copied by DMA, the
+ * name table of plane A is switched to the set of frame k, and the scroll values of frame k are written.  Pacing: a
+ * frame is shown for `period` vertical blanks (1: 60 frames a second).  For the first 120 frames the period stays 1;
+ * after them an answer after the end of a period doubles it (at most 2) and counts a late answer; 5 s of vertical
+ * blanks without a late answer halve it again.  After the copy the command for frame k + 1 is issued; while the SSP
+ * renders it, the 68000 computes its sprites and sound, reads the pad, moves the flight by `period` frames and
+ * writes the mailbox of the frame after it.  A late answer is one that arrives after the vertical blank that copies
+ * its frame.  A copy that ends after the vertical blank (V counter below 0xE0) is counted in dma_late.
  *
  * Measurement: the time from each command to its answer in scan lines (now_lines); the largest of the last second is
  * shown as "SSP ddd L" (262 lines = one vertical blank period, 16.7 ms).  Text: sprites from a 5 x 7 font, colour 1 of
  * palette line 3: "FPS dd.d" at x 248, y 4; "SSP ddd L" at x 8, y 4.  Vertical blanks are counted by the V-interrupt
- * (crt0.s vint).  Frames shown over at least one second of vertical blanks (60 NTSC, 50
- * PAL: status bit 0) give fps = rate * frames / blanks, rounded to one decimal.
+ * (crt0.s vint).  Frames shown over at least one second of vertical blanks (60 NTSC, 50 PAL: status bit 0) give
+ * fps = rate * frames / blanks, rounded to one decimal.
  */
 #include <stdint.h>
 #include "scene.h"
 #include "stars.h"
+#include "flight.h"
+#include "sound.h"
 
 #define VDP_DATA   (*(volatile uint16_t *)0xC00000)
 #define VDP_CTRL   (*(volatile uint16_t *)0xC00004)
@@ -52,6 +63,8 @@
 #define SVP_MBOX   ((volatile uint16_t *)0x30E000)
 #define SVP_CELL1  0x390000u
 #define VCOUNT     (*(volatile uint8_t *)0xC00008)
+#define PAD1_DATA  (*(volatile uint8_t *)0xA10003)
+#define PAD1_CTRL  (*(volatile uint8_t *)0xA10009)
 
 #define NTA0 0xC000u
 #define NTA1 0xD000u
@@ -61,6 +74,8 @@
 #define SET_BYTES 0x1800u                   /* 192 patterns */
 #define BLANK_PAT 384u
 #define FLAME_PAT 388u
+#define BOLT_PAT  391u
+#define LFLAME_PAT 394u
 #define FONT_BASE 0x3200u
 #define FONT_PAT  (FONT_BASE >> 5)
 #define BAND_BYTES 0x800u                   /* one 32-row band of the window: 64 patterns */
@@ -69,7 +84,8 @@
 #define FPS_SPR 0u
 #define SSP_SPR 8u
 #define FLAME_SPR 17u
-#define STAR_SPR 19u
+#define BOLT_SPR 19u
+#define STAR_SPR 27u
 #define MIN_PERIOD 1u
 #define MAX_PERIOD 2u
 #define WARM_FRAMES 120u                    /* frames without pacing decisions at the start */
@@ -86,6 +102,9 @@ volatile uint16_t ssp_lines_shown, ssp_lines_max;   /* worst command-to-answer t
 volatile uint16_t dma_late, dma_vc;         /* copies that ended after the vertical blank; V counter after the last */
 volatile uint16_t ready_vc;                 /* V counter when the main loop last began to wait for the blank window */
 static uint16_t sat[4u * NSPR];             /* sprite table image */
+static uint16_t tint[3];                    /* star colours (palette line 2, entries 1..3) for the next copy */
+static unsigned tint_level = 99u;           /* hyperspace level of tint; tint_dirty: not yet written */
+static int tint_dirty;
 
 enum { G_DOT = 10, G_F, G_P, G_S, G_SP, G_L, NGLYPH };
 static const uint8_t font5x7[NGLYPH][7] = {
@@ -96,15 +115,25 @@ static const uint8_t font5x7[NGLYPH][7] = {
     {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, {0,0,0,0,0,0,0},
     {0x10,0x10,0x10,0x10,0x10,0x10,0x1F} };
 
-/* star patterns (colours 1..3 of palette line 2) and flame patterns (4 yellow, 5 orange, 6 red, 7 core), 8 x 8,
- * one hexadecimal digit a pixel */
-static const uint32_t small_pat[6][8] = {
+/* patterns 385..399, 8 x 8, one hexadecimal digit a pixel (palette line 2): star dots (1 grey, 2 light grey,
+ * 3 white), flames (4 yellow, 5 orange, 6 red, 7 core), bolts (8 red, 9 pink, 10 white, centred on pixel 3, 3), long
+ * flames (top and bottom cell of each) */
+static const uint32_t small_pat[15][8] = {
     { 0x11000000, 0, 0, 0, 0, 0, 0, 0 },
     { 0x22000000, 0x22000000, 0, 0, 0, 0, 0, 0 },
     { 0x33330000, 0x33330000, 0x33330000, 0, 0, 0, 0, 0 },
     { 0x00555500, 0x05444450, 0x54477445, 0x54777745, 0x05477450, 0x00544500, 0x00055000, 0x00006000 },
     { 0x00055000, 0x00544500, 0x05477450, 0x05477450, 0x00544500, 0x00055000, 0x00066000, 0x00000000 },
-    { 0x05555550, 0x54444445, 0x54777445, 0x54777745, 0x54477445, 0x05444450, 0x00555500, 0x00066000 } };
+    { 0x05555550, 0x54444445, 0x54777445, 0x54777745, 0x54477445, 0x05444450, 0x00555500, 0x00066000 },
+    { 0x00888000, 0x08999800, 0x89AAA980, 0x89AAA980, 0x89AAA980, 0x08999800, 0x00888000, 0 },
+    { 0, 0, 0x00898000, 0x009A9000, 0x00898000, 0, 0, 0 },
+    { 0, 0, 0x00080000, 0x008A8000, 0x00080000, 0, 0, 0 },
+    { 0x00555500, 0x05444450, 0x54477445, 0x54777745, 0x54777745, 0x05477450, 0x05477450, 0x00544500 },
+    { 0x00544500, 0x00544500, 0x00055000, 0x00055000, 0x00066000, 0x00066000, 0x00006000, 0x00006000 },
+    { 0x00555500, 0x05444450, 0x54477445, 0x54777745, 0x54777745, 0x05477450, 0x05477450, 0x00544500 },
+    { 0x00544500, 0x00055000, 0x00055000, 0x00066000, 0x00006000, 0, 0, 0 },
+    { 0x05555550, 0x54444445, 0x54777445, 0x54777745, 0x54477445, 0x05477450, 0x00544500, 0x00544500 },
+    { 0x00055000, 0x00066000, 0x00006000, 0, 0, 0, 0, 0 } };
 
 static void vdp_reg(unsigned r, unsigned v) { VDP_CTRL = (uint16_t)(0x8000u | (r << 8) | (v & 0xFFu)); }
 
@@ -224,7 +253,10 @@ static uint32_t now_lines(void)
  */
 static uint32_t t_cmd, t_ans, vb_ans;
 static int answered;
-static void poll_svp(void) { if (!answered && (SVP_STAT & 1u)) { answered = 1; t_ans = now_lines(); vb_ans = vbl_total; } }
+static void poll_svp(void)
+{
+    if (!answered && (SVP_STAT & 1u)) { answered = 1; t_ans = now_lines(); vb_ans = vbl_total; }
+}
 
 static void mailbox(const int16_t *mb)
 {
@@ -232,18 +264,67 @@ static void mailbox(const int16_t *mb)
     for (i = 0; i < MBOX_WORDS; i++) SVP_MBOX[i] = (uint16_t)mb[i];
 }
 
-/* flames and scroll of scene frame f with mailbox mb, frame counter n (flicker) */
-static int16_t scr_left, scr_top;
-static void place(unsigned f, const int16_t *mb, unsigned n)
+/* pad 1, 3 buttons: TH = 1 gives C B Right Left Down Up, TH = 0 gives Start A (bits 5, 4), active low */
+static unsigned pad_read(void)
 {
-    int16_t eng[2][2];
+    unsigned hi, lo, p;
+    PAD1_DATA = 0x40;
+    __asm__ volatile ("nop\n\tnop" ::: "memory");
+    hi = (unsigned)~PAD1_DATA;
+    PAD1_DATA = 0x00;
+    __asm__ volatile ("nop\n\tnop" ::: "memory");
+    lo = (unsigned)~PAD1_DATA;
+    PAD1_DATA = 0x40;
+    p = hi & 0x0Fu;
+    if (hi & 0x10u) p |= PAD_B;
+    if (hi & 0x20u) p |= PAD_C;
+    if (lo & 0x10u) p |= PAD_A;
+    if (lo & 0x20u) p |= PAD_START;
+    return p;
+}
+
+/* star colours of hyperspace level h: grey 3, 5 and white toward (2, 3, 7), (3, 5, 7), (5, 6, 7) */
+static void star_tint(unsigned h)
+{
+    static const uint8_t from[3][3] = { { 3, 3, 3 }, { 5, 5, 5 }, { 7, 7, 7 } },
+                         to[3][3] = { { 2, 3, 7 }, { 3, 5, 7 }, { 5, 6, 7 } };
+    unsigned i, c[3], j;
+    if (h == tint_level) return;
+    for (i = 0; i < 3u; i++) {
+        for (j = 0; j < 3u; j++) c[j] = (unsigned)(from[i][j] + ((int)to[i][j] - (int)from[i][j]) * (int)h / 8);
+        tint[i] = (uint16_t)(c[2] << 9 | c[1] << 5 | c[0] << 1);
+    }
+    tint_level = h;
+    tint_dirty = 1;
+}
+
+/* sprites of frame n: flames and bolts from the view mb with the window at (left, top) */
+static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned n, unsigned h,
+                         struct flight *fl, struct bolt *bolt, int fire, int *fired)
+{
+    int16_t pt[4][2], gun[2][2], vp[2];
     unsigned i;
-    scene_place(f, mb, &scr_left, &scr_top, eng);
+    scene_points(mb, pt);
     for (i = 0; i < 2u; i++) {
         uint16_t *s = sat + 4u * (FLAME_SPR + i);
-        s[0] = (uint16_t)(128 + scr_top + eng[i][1] - 2);
-        s[2] = (uint16_t)(FLAME_ATTR | (FLAME_PAT + (uint16_t)(n + i) % 3u));
-        s[3] = (uint16_t)(128 + scr_left + eng[i][0] - 4);
+        unsigned v = (uint16_t)(n + i) % 3u;
+        s[0] = (uint16_t)(128 + top + pt[i][1] - 2);
+        s[1] = (uint16_t)((s[1] & 0x7Fu) | (h >= 2u ? 0x0100u : 0u));
+        s[2] = (uint16_t)(FLAME_ATTR | (h >= 2u ? LFLAME_PAT + 2u * v : FLAME_PAT + v));
+        s[3] = (uint16_t)(128 + left + pt[i][0] - 4);
+        gun[i][0] = (int16_t)(left + pt[2u + i][0]);
+        gun[i][1] = (int16_t)(top + pt[2u + i][1]);
+    }
+    vp[0] = (int16_t)(left + WIN_W / 2 + (((int32_t)mb[2] * 205) >> 15));   /* 1.6 model radii ahead of the nose */
+    vp[1] = (int16_t)(top + WIN_H / 2 + (((int32_t)mb[6] * 205) >> 15));
+    *fired = bolts_step(fl, bolt, fire, gun, vp);
+    for (i = 0; i < NBOLT; i++) {
+        uint16_t *s = sat + 4u * (BOLT_SPR + i);
+        int16_t bs = bolt[i].s;
+        if (!bs) { s[0] = 0; continue; }
+        s[0] = (uint16_t)(128 + bolt[i].vy + (((int32_t)(bolt[i].y0 - bolt[i].vy) * bs) >> 8) - 3);
+        s[2] = (uint16_t)(0x4000u | (BOLT_PAT + (bs > 180 ? 0u : bs > 110 ? 1u : 2u)));
+        s[3] = (uint16_t)(128 + bolt[i].vx + (((int32_t)(bolt[i].x0 - bolt[i].vx) * bs) >> 8) - 3);
     }
 }
 
@@ -256,8 +337,12 @@ int main(void)
 {
     static const uint8_t regs[] = { 0x14, 0x34, NTA0 >> 10, 0x00, NTB >> 13, SAT >> 9, 0x00, 0x00, 0x00, 0x00,
                                     212, 0x00, 0x81, HSCROLL >> 10, 0x00, 0x02, 0x01, 0x00, 0x00 };
-    static int16_t mbk[MBOX_WORDS], mbn[MBOX_WORDS];
-    unsigned i, r, frames = 0, rate, fps_val = 0, pidx, warm = 0, clean = 0, late, after_late = 0, n = 0;
+    static int16_t mb[MBOX_WORDS];
+    static struct flight fl;
+    static struct bolt bolt[NBOLT];
+    unsigned i, r, frames = 0, rate, fps_val = 0, warm = 0, clean = 0, late, after_late = 0, n = 0, pad = 0, h;
+    int16_t left, top, scr_left, scr_top;
+    int fired;
     uint32_t vbl_base;
     uint16_t k;
     (void)VDP_CTRL;
@@ -268,37 +353,43 @@ int main(void)
     cram_addr(0);
     for (i = 0; i < 64u; i++) VDP_DATA = scene_cram[i];
     vram_addr((STAR_PAT) * 32u);
-    for (i = 0; i < 6u; i++)
+    for (i = 0; i < 15u; i++)
         for (r = 0; r < 8u; r++) { VDP_DATA = (uint16_t)(small_pat[i][r] >> 16); VDP_DATA = (uint16_t)small_pat[i][r]; }
     font_init();
+    stars_init();
     for (i = 0; i < NSPR; i++) { sat[4u * i + 1u] = (uint16_t)(i + 1u < NSPR ? i + 1u : 0u); sat[4u * i + 3u] = 1u; }
     fps_text(0);
     ssp_text(0);
-    stars_init();
     name_table(NTA0, 0);
     name_table(NTA1, SET_BYTES >> 5);
     name_table(NTB, -1);
     rate = (VDP_CTRL & 1u) ? 50u : 60u;
+    PAD1_CTRL = 0x40;                        /* TH an output */
+    sound_init();
+    flight_init(&fl);
 
-    /* commands 2, 3, ...: frames of the scene, scene frames 0, period, 2 period, ... */
+    /* the first frame, synchronously; then frames 3, 4, ... in the loop */
     period = MIN_PERIOD;
-    k = 2; pidx = 0;
-    scene_frame(pidx, mbk);
-    mailbox(mbk);
+    k = 2;
+    scene_frame(&fl.a, mb);
+    mailbox(mb);
     svp_command(k);
     svp_wait();
-    stars_step(0u, sat, STAR_SPR, poll_svp);
-    place(pidx, mbk, n++);
-    scene_frame(period, mbn);
+    left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
+    stars_step(0u, fl.speed, sat, STAR_SPR, poll_svp);
+    ship_sprites(mb, left, top, n++, 0u, &fl, bolt, 0, &fired);
+    star_tint(0u);
+    scr_left = left; scr_top = top;
+    flight_step(&fl, 0u);
+    scene_frame(&fl.a, mb);                  /* frame 3 */
+    left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
     vdp_reg(1, REG1_ON);
     ints_on();
     vbl_base = vbl_total;
     for (;;) {
         unsigned b = k & 1u, w, band, p = period;
         uint16_t kn = (uint16_t)(k == 0xFFFFu ? 2u : k + 1u);
-        unsigned pn = pidx + p, pnn;
         uint32_t lines, vb_cmd = 0;
-        if (pn >= NFRAMES) pn -= NFRAMES;
         for (w = 0; w < p; w++) {
             if (w == 0u) ready_vc = VCOUNT;
             blank_flag = 0; dma_armed = 1;
@@ -316,26 +407,38 @@ int main(void)
                 VDP_DATA = 0;
                 VDP_CTRL32 = 0x40000010u;    /* VSRAM 0: plane A */
                 VDP_DATA = (uint16_t)(-scr_top & 0x3FF);
+                if (tint_dirty) {
+                    cram_addr(2u * 33u);     /* palette line 2, entries 1..3 */
+                    VDP_DATA = tint[0]; VDP_DATA = tint[1]; VDP_DATA = tint[2];
+                    tint_dirty = 0;
+                }
                 dma_vc = VCOUNT;
                 if (dma_vc < 0xE0u) dma_late++;
             }
             vdp_reg(1, REG1_ON);
             ints_on();
             if (w == 0u) {
-                mailbox(mbn);                /* frame kn: rendered while frame k is shown */
+                mailbox(mb);                 /* frame kn: rendered while frame k is shown */
                 answered = 0;
                 svp_command(kn);
                 t_cmd = now_lines();
                 vb_cmd = vbl_total;
             }
         }
-        stars_step(p, sat, STAR_SPR, poll_svp);   /* sprites of frame kn */
+        /* sprites, colours and sound of frame kn */
+        h = flight_hyper(&fl);
+        stars_step(p, fl.speed, sat, STAR_SPR, poll_svp);
         poll_svp();
-        place(pn, mbn, n++);
+        pad = pad_read();
+        ship_sprites(mb, left, top, n++, h, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired);
+        star_tint(h);
+        scr_left = left; scr_top = top;
+        sound_frame(fl.speed, (pad & PAD_C) != 0u, fired);
         poll_svp();
-        pnn = pn + p;                        /* the mailbox after kn, for the period of now */
-        if (pnn >= NFRAMES) pnn -= NFRAMES;
-        scene_frame(pnn, mbn);
+        /* the flight to the frame after kn */
+        for (i = 0; i < p; i++) flight_step(&fl, pad);
+        scene_frame(&fl.a, mb);
+        left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
         while (!answered) poll_svp();
         lines = t_ans - t_cmd;
         late = vb_ans - vb_cmd >= p;         /* answered after the blank that copies kn */
@@ -363,11 +466,6 @@ int main(void)
             ssp_lines_max = 0;
             frames = 0; vbl_base = vbl_total;
         }
-        if (period != p) {                   /* the period changed: the mailbox after kn again */
-            pnn = pn + period;
-            if (pnn >= NFRAMES) pnn -= NFRAMES;
-            scene_frame(pnn, mbn);
-        }
-        k = kn; pidx = pn;
+        k = kn;
     }
 }

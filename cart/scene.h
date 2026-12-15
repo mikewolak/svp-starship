@@ -1,7 +1,7 @@
 /*
- * scene.h -- the view of the SVP starship cartridge: the ship seen from behind and above, rolling, yawing and pitching
- * a little as it flies, as the 2 x 3 projection the SSP applies (cart/iram.s).  Compiled into the 68000 program
- * (cart/main.c) and into the reference model (tools/tref.c), with the same integer arithmetic on both.
+ * scene.h -- the view of the SVP starship cartridge: the ship seen from behind and above at a given attitude, as the
+ * 2 x 3 projection the SSP applies (cart/iram.s).  Compiled into the 68000 program (cart/main.c, cart/ship.c) and into
+ * the reference model (tools/tref.c), with the same integer arithmetic on both.
  * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  */
@@ -14,17 +14,28 @@
 #define WIN_H       96
 #define SCENE_NPART 7              /* parts of the model (gen/ship.h NPART) */
 #define MBOX_WORDS  (14 + SCENE_NPART)   /* view 8, light 3, view direction 3, part order */
-#define NFRAMES     512            /* scene period in frames */
+#define ROLL_MAX    6554           /* attitude limits, radians Q14: 0.40 */
+#define YAW_MAX     1966           /* 0.12 */
+#define PITCH_MAX   1966           /* 0.12 */
+#define NSCRIPT     512            /* test attitudes: a scripted flight of 512 frames, */
+#define NTEST       (NSCRIPT + 125)    /* then the 5 x 5 x 5 grid of -max, -max / 2, 0, max / 2, max */
+
+/* attitude, radians Q14: roll about the line of flight (positive: right wing up), yaw (positive: nose right), pitch
+ * (positive: nose down); each within its limit */
+struct attitude { int16_t roll, yaw, pitch; };
 
 extern const int16_t scene_sin[256];   /* round(16384 sin(2 pi i / 256)), Q14 */
-extern const uint16_t scene_cram[64];  /* CRAM image: line 0 backdrop, line 1 the ship, line 2 stars and flames, line 3 text */
+/* CRAM image: line 0 backdrop, line 1 the ship, line 2 stars, flames and lasers, line 3 text */
+extern const uint16_t scene_cram[64];
 
-/* Mailbox of scene frame f (0..NFRAMES - 1). */
-void scene_frame(unsigned f, int16_t mb[MBOX_WORDS]);
+/* Mailbox of the ship at attitude a. */
+void scene_frame(const struct attitude *a, int16_t mb[MBOX_WORDS]);
 
-/* Where the window of scene frame f is drawn on the screen (left column and top line), and the two engine exhausts of
- * its mailbox mb as window pixels (x, row). */
-void scene_place(unsigned f, const int16_t mb[MBOX_WORDS], int16_t *left, int16_t *top, int16_t eng[2][2]);
+/* Test attitude t (0..NTEST - 1). */
+void scene_test(unsigned t, struct attitude *a);
+
+/* The engine exhausts (0, 1) and the guns (2, 3) of mailbox mb as window pixels (x, row). */
+void scene_points(const int16_t mb[MBOX_WORDS], int16_t pt[4][2]);
 
 /* Q14 sine of a phase in 1/65536 turns, linear between the points of scene_sin. */
 int16_t scene_fsin(uint16_t phase);

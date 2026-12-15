@@ -1,7 +1,7 @@
 /*
  * lrshot.c -- headless libretro front end: loads a libretro core (Genesis Plus GX), runs a cartridge for a number of
- * frames with no input and, for each chosen frame, writes the screen as binary PPM, the SVP DRAM and the 68000 work
- * RAM.  Project svp-teapot, Mike Wolak, EPROM Foundry Inc.
+ * frames with the pad input of a script (option -i) and, for each chosen frame, writes the screen as binary PPM, the
+ * SVP DRAM and the 68000 work RAM.  Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * With an SVP cartridge the core's global svp_t (core/cart_hw/svp/svp.h: iram_rom[0x20000], dram[0x20000], host-order
@@ -9,6 +9,9 @@
  * PREFIX_NNNN.ram receives the 64 KB 68000 work RAM as retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM) holds it
  * (host-order 16-bit words in Genesis Plus GX).
  *
+ * Input script (-i): comma-separated entries FIRST-LAST:KEYS, frames FIRST..LAST (counted from 1) with the keys of
+ * KEYS held on pad 1: U D L R (D-pad), A B C, S (Start).  Audio (-a): the samples of the run as a 16-bit stereo WAV
+ * file at the core's sample rate (retro_get_system_av_info).
  * Pixel formats: RETRO_PIXEL_FORMAT_RGB565 and XRGB8888 (the core selects one through the environment call).
  * Core options: none are set; the core's defaults apply.
  */
@@ -54,10 +57,43 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
     memcpy(copy, d, pitch * h);
     last_fb = copy; last_w = w; last_h = h; last_pitch = pitch;
 }
-static void audio_cb(int16_t l, int16_t r) { (void)l; (void)r; }
-static size_t audio_batch_cb(const int16_t *d, size_t n) { (void)d; return n; }
+static FILE *wav; static uint32_t wav_frames;
+static void audio_cb(int16_t l, int16_t r) { int16_t s[2] = { l, r }; if (wav) { fwrite(s, 2, 2, wav); wav_frames++; } }
+static size_t audio_batch_cb(const int16_t *d, size_t n) { if (wav) { fwrite(d, 4, n, wav); wav_frames += (uint32_t)n; } return n; }
 static void poll_cb(void) {}
-static int16_t input_cb(unsigned p, unsigned d, unsigned i, unsigned id) { (void)p; (void)d; (void)i; (void)id; return 0; }
+static const char *script; static long cur_frame;
+/* 1 when key id (RETRO_DEVICE_ID_JOYPAD_*) is held on pad 1 in the current frame by the script */
+static int16_t input_cb(unsigned p, unsigned d, unsigned i, unsigned id)
+{
+    const char *s = script; (void)i;
+    if (!s || p != 0 || d != RETRO_DEVICE_JOYPAD) return 0;
+    while (*s) {
+        char *e; long a = strtol(s, &e, 10), b = a; const char *k;
+        if (*e == '-') b = strtol(e + 1, &e, 10);
+        if (*e != ':') return 0;
+        for (k = e + 1; *k && *k != ','; k++)
+            if (cur_frame >= a && cur_frame <= b) {
+                unsigned want = *k == 'U' ? RETRO_DEVICE_ID_JOYPAD_UP : *k == 'D' ? RETRO_DEVICE_ID_JOYPAD_DOWN :
+                                *k == 'L' ? RETRO_DEVICE_ID_JOYPAD_LEFT : *k == 'R' ? RETRO_DEVICE_ID_JOYPAD_RIGHT :
+                                *k == 'A' ? RETRO_DEVICE_ID_JOYPAD_Y : *k == 'B' ? RETRO_DEVICE_ID_JOYPAD_B :
+                                *k == 'C' ? RETRO_DEVICE_ID_JOYPAD_A : *k == 'S' ? RETRO_DEVICE_ID_JOYPAD_START : 99u;
+                if (want == id) return 1;
+            }
+        s = *k ? k + 1 : k;
+    }
+    return 0;
+}
+
+static void wav_header(FILE *f, unsigned rate, uint32_t n)
+{
+    uint32_t data = n * 4u, v[11];
+    unsigned char h[44]; unsigned i;
+    v[0] = 0x46464952u; v[1] = 36u + data; v[2] = 0x45564157u; v[3] = 0x20746D66u; v[4] = 16u;
+    v[5] = 1u | 2u << 16; v[6] = rate; v[7] = rate * 4u; v[8] = 4u | 16u << 16; v[9] = 0x61746164u; v[10] = data;
+    for (i = 0; i < 11u; i++) { h[4 * i] = (unsigned char)v[i]; h[4 * i + 1] = (unsigned char)(v[i] >> 8);
+        h[4 * i + 2] = (unsigned char)(v[i] >> 16); h[4 * i + 3] = (unsigned char)(v[i] >> 24); }
+    fseek(f, 0, SEEK_SET); fwrite(h, 1, 44, f);
+}
 
 static void write_dram(void *h, const char *name)
 {
@@ -107,10 +143,12 @@ static void help(void)
 {
     printf("Usage: %s [OPTION]... CORE ROM FRAMES PREFIX N...\n", cli_prog);
     printf("Run the cartridge ROM in the libretro core CORE for FRAMES video frames with\n");
-    printf("no input; after each frame N listed, write PREFIX_NNNN.ppm (screen),\n");
+    printf("the input of option -i; after each frame N listed, write PREFIX_NNNN.ppm (screen),\n");
     printf("PREFIX_NNNN.dram (SVP DRAM, 128 KB) and PREFIX_NNNN.ram (68000 work RAM,\n");
     printf("64 KB).\n\n");
     printf("Options:\n");
+    printf("  -i SCRIPT      pad 1 input: FIRST-LAST:KEYS,... (keys U D L R A B C S)\n");
+    printf("  -a FILE        write the audio as a 16-bit stereo WAV file\n");
     printf("  -q             print nothing but errors\n");
     printf("  -h, --help     display this help and exit\n");
     printf("  -V, --version  output version information and exit\n\n");
@@ -131,11 +169,13 @@ int main(int argc, char **argv)
     void (*retro_init)(void); bool (*retro_load_game)(const struct retro_game_info *); void (*retro_run)(void);
     void (*retro_deinit)(void); void (*retro_unload_game)(void);
     struct retro_game_info gi; FILE *f; static uint8_t rom[0x800000];
-    const char *core, *romf, *prefix; long n; int ch, quiet = 0, nshots = 0;
+    const char *core, *romf, *prefix, *wavf = NULL; long n; int ch, quiet = 0, nshots = 0;
     cli_begin(argc, argv, "lrshot", help, "libretro.h: The RetroArch team, MIT licence.");
     opterr = 0;
-    while ((ch = getopt(argc, argv, ":qhV")) != -1) {
+    while ((ch = getopt(argc, argv, ":i:a:qhV")) != -1) {
         switch (ch) {
+        case 'i': script = optarg; break;
+        case 'a': wavf = optarg; break;
         case 'q': quiet = 1; break;
         case 'h': cli_help(); break;
         case 'V': cli_version(); break;
@@ -160,7 +200,9 @@ int main(int argc, char **argv)
     f = fopen(romf, "rb"); if (!f) cli_error(2, "%s: %s", romf, strerror(errno));
     memset(&gi, 0, sizeof gi); gi.path = romf; gi.size = fread(rom, 1, sizeof rom, f); gi.data = rom; fclose(f);
     if (!retro_load_game(&gi)) cli_error(2, "%s: the core refused the image", romf);
+    if (wavf) { wav = fopen(wavf, "wb"); if (!wav) cli_error(2, "%s: %s", wavf, strerror(errno)); fseek(wav, 44, SEEK_SET); }
     for (i = 1; i <= frames; i++) {
+        cur_frame = i;
         retro_run();
         for (k = optind + 4; k < argc; k++) if (strtol(argv[k], 0, 0) == i) {
             char nm[512]; snprintf(nm, sizeof nm, "%s_%04ld.ppm", prefix, i); write_ppm(nm);
@@ -168,6 +210,13 @@ int main(int argc, char **argv)
             snprintf(nm, sizeof nm, "%s_%04ld.ram", prefix, i); write_ram(nm);
             nshots++;
         }
+    }
+    if (wav) {
+        void (*av)(struct retro_system_av_info *); struct retro_system_av_info info;
+        *(void **)&av = dlsym(h, "retro_get_system_av_info");
+        memset(&info, 0, sizeof info); if (av) av(&info);
+        wav_header(wav, info.timing.sample_rate > 0 ? (unsigned)(info.timing.sample_rate + 0.5) : 44100u, wav_frames);
+        fclose(wav);
     }
     retro_unload_game(); retro_deinit();
     if (!quiet) printf("%s: %ld frames run, %d frames written\n", romf, frames, nshots);
