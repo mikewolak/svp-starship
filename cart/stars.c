@@ -8,10 +8,9 @@
  *   - its depth falls by the star speed each frame (cruise 5 units, 300 a second at 60 frames a second);
  *   - the field turns about the line of flight by the angle `turn` (radians Q14) given each step, as the circle step
  *     x -= y turn, y += x turn (positions held in 1/16 units);
- *   - the view sweeps by sweep_x, sweep_y (pixels Q8 a step) across the screen at every depth: x and y grow by
- *     sweep z / 1600 and sweep z / 1493 (1/16 units), through the factors kx, ky of the 17 depth bands z >> 6
- *     (centre 64 band + 32: x 41 / 64, y 44 / 64 of it, applied as sweep k / 1024), so a turn or a climb of the view
- *     moves stars near and far alike;
+ *   - the stars are projected about the vanishing point (cx, cy), the screen point the ship flies toward (given each
+ *     step): it is the focus of expansion, so streaks point away from it, stars are born around it, and when it moves
+ *     the whole field moves with it, as a view turning against the line of flight;
  *   - the projection divides by the depth on the 4:3 screen: x/z from -1.6 to 1.6 across the 320 pixels and from
  *     -1.2 to 1.2 down the 224 lines, through the tables FX[z] = round(100 x 1024 / z) and
  *     FY[z] = round(93.33 x 1024 / z);
@@ -49,20 +48,19 @@ struct star { int16_t x, y, z; uint16_t a; };
 
 /* the step's constants for stars_loop; the offsets are fixed by cart/starloop.s */
 struct star_ctx {
-    int16_t tx[17], ty[17];        /* 0, 34: sweep of each depth band z >> 6, 1/16 units */
-    int16_t dz, tz_add, turn, phase;   /* 68, 70, 72, 74 */
-    const int16_t *fx, *fy;        /* 76, 80 */
-    const int16_t *hs, *hl;        /* 84, 88: streak tables, short and long: head x, head y, sprite word, 16 each */
+    int16_t dz, tz_add, turn, phase;   /* 0, 2, 4, 6 */
+    int16_t cx, cy;                /* 8, 10: vanishing point on the screen */
+    const int16_t *fx, *fy;        /* 12, 16 */
+    const int16_t *hs, *hl;        /* 20, 24: streak tables, short and long: head x, head y, sprite word, 16 each */
 };
-typedef char ctx_layout[(offsetof(struct star_ctx, ty) == 34 && offsetof(struct star_ctx, dz) == 68 &&
-                         offsetof(struct star_ctx, fx) == 76 && offsetof(struct star_ctx, hl) == 88 &&
+typedef char ctx_layout[(offsetof(struct star_ctx, cx) == 8 && offsetof(struct star_ctx, fx) == 12 &&
+                         offsetof(struct star_ctx, hl) == 24 &&
                          sizeof(struct star) == 8) ? 1 : -1];
 
 void stars_loop(struct star *st, uint16_t *s, unsigned n, const struct star_ctx *c);
 
 static struct star st[STARS];
 static int16_t fx[STAR_FAR + 1], fy[STAR_FAR + 1];
-static int16_t kx[17], ky[17];                /* sweep factors of the depth bands z >> 6 */
 static int16_t streak_tab[2][48];             /* per class: head x [16], head y [16], sprite word [16] */
 static struct star_ctx ctx;
 static uint32_t rnd = 0x2545F491u;
@@ -116,10 +114,6 @@ void stars_init(void)
         fx[i] = (int16_t)((102400u + i / 2u) / i);
         fy[i] = (int16_t)((95573u + i / 2u) / i);
     }
-    for (i = 0; i < 17u; i++) {                /* depth 64 i + 32: x 41 / 64, y 44 / 64 */
-        kx[i] = (int16_t)(((64u * i + 32u) * 41u + 32u) / 64u);
-        ky[i] = (int16_t)(((64u * i + 32u) * 44u + 32u) / 64u);
-    }
     VDP_CTRL32 = 0x40000000u | ((STREAK_PAT * 32u & 0x3FFFu) << 16) | (STREAK_PAT * 32u >> 14);
     for (d = 0; d < 16u; d++) streak(0, d);
     for (d = 0; d < 16u; d++) streak(1, d);
@@ -152,20 +146,17 @@ static uint8_t angle64(int16_t x, int16_t y)
 void stars_loop(struct star *p, uint16_t *s, unsigned n, const struct star_ctx *c)
 {
     for (; n; n--, p++, s += 4) {
-        int16_t z = (int16_t)(p->z - c->dz), x, y, rx, ry, sx, sy, tz, mr, ay, m, b;
+        int16_t z = (int16_t)(p->z - c->dz), x, y, rx, ry, sx, sy, tz, mr, ay, m;
         p->z = z;
         if (z < STAR_NEAR) { p->z = REBORN; s[0] = 0; continue; }
         x = (int16_t)(p->x - (int16_t)(((int32_t)p->y * c->turn) >> 14));
         y = (int16_t)(p->y + (int16_t)(((int32_t)x * c->turn) >> 14));
-        b = (int16_t)(z >> 6);
-        x = (int16_t)(x + c->tx[b]);
-        y = (int16_t)(y + c->ty[b]);
         p->x = x; p->y = y;
         rx = (int16_t)(x >> 4);
         ry = (int16_t)(y >> 4);
-        sx = (int16_t)(SCR_W / 2 + (int16_t)(((int32_t)rx * c->fx[z]) >> 10));
+        sx = (int16_t)(c->cx + (int16_t)(((int32_t)rx * c->fx[z]) >> 10));
         if ((uint16_t)sx >= SCR_W - 3) { p->z = REBORN; s[0] = 0; continue; }
-        sy = (int16_t)(SCR_H / 2 + (int16_t)(((int32_t)ry * c->fy[z]) >> 10));
+        sy = (int16_t)(c->cy + (int16_t)(((int32_t)ry * c->fy[z]) >> 10));
         if ((uint16_t)sy >= SCR_H - 3) { p->z = REBORN; s[0] = 0; continue; }
         tz = (int16_t)(z + c->tz_add);
         if (tz > STAR_FAR) tz = STAR_FAR;
@@ -190,8 +181,8 @@ void stars_loop(struct star *p, uint16_t *s, unsigned n, const struct star_ctx *
 }
 #endif
 
-void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t sweep_x, int16_t sweep_y, uint16_t *sat,
-                unsigned first, void (*poll)(void))
+void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t cx, int16_t cy, uint16_t *sat, unsigned first,
+                void (*poll)(void))
 {
     unsigned i, h = STARS / 2u;
     phase = (uint16_t)(phase + (int16_t)(((int32_t)turn * 163) >> 8));
@@ -199,10 +190,8 @@ void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t sweep_x, i
     ctx.tz_add = (int16_t)((speed * TRAIL) >> 8);
     ctx.turn = turn;
     ctx.phase = (int16_t)phase;
-    for (i = 0; i < 17u; i++) {
-        ctx.tx[i] = (int16_t)(((int32_t)sweep_x * kx[i]) >> 10);
-        ctx.ty[i] = (int16_t)(((int32_t)sweep_y * ky[i]) >> 10);
-    }
+    ctx.cx = cx;
+    ctx.cy = cy;
     stars_loop(st, sat + 4u * first, h, &ctx);
     poll();
     stars_loop(st + h, sat + 4u * (first + h), STARS - h, &ctx);

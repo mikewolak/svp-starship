@@ -13,14 +13,16 @@
  * cells 0..15 x 0..11, high priority, palette line 1; elsewhere the blank pattern.  The plane is scrolled so that the
  * window's top left is at the flight position.  Plane B shows the blank pattern everywhere.
  * Sprites (80, linked in order): 0..7 "FPS dd.d", 8..16 "SSP ddd L", 17..18 the engine flames (high priority, over
- * the ship; 1 x 2 cells and longer from hyperspace level 2), 19..26 the laser bolts, 27..70 the stars (cart/stars.c);
+ * the ship; 1 x 2 cells and longer from hyperspace level 2), 19..26 the laser bolts, 27..79 the stars (cart/stars.c);
  * bolts and stars low priority, under the ship.
- * Bolts fly toward a vanishing point 1.6 model radii ahead of the ship's nose at the time they are fired: a bolt at
+ * Bolts fly along the line of flight, toward the vanishing point of the stars at the time they are fired: a bolt at
  * distance factor s (cart/flight.c) is drawn at vp + (start - vp) s / 256,
  * 7 x 7 pixels for s over 180, 3 x 3 over 110, else 3 pixels, red with a pink ring and a white core.
  * The view follows the ship: each frame the star field turns by 1/256 radian plus half the change of the ship's roll
- * (the view rolls with half the bank), and sweeps across the screen by -1.5 times the window's speed in x and y (a
- * turn or a climb moves the stars the other way).
+ * (the view rolls with half the bank), and the stars' vanishing point, the screen point the ship flies toward, lies
+ * off the centre (160, 112) by yaw x 73 / 2048 and pitch x 41 / 2048 pixels (yaw and pitch radians Q14: at most 70
+ * and 39 pixels), on the side the nose points to; it moves as smoothly as the attitude.  Streaks point away from that point,
+ * new stars appear around it, and as it moves the whole field moves with it.
  * The star colours (palette line 2, entries 1..3) move from grey and white to blue with the hyperspace level h (0..8):
  * each channel a + (b - a) h / 8, written in the blank window when h changes.
  * VRAM: pattern sets of 192 patterns (6 KB) at 0x0000 (frame parity 0) and 0x1800 (parity 1); the blank pattern 384
@@ -108,6 +110,7 @@ static uint16_t sat[4u * NSPR];             /* sprite table image */
 static uint16_t tint[3];                    /* star colours (palette line 2, entries 1..3) for the next copy */
 static unsigned tint_level = 99u;           /* hyperspace level of tint; tint_dirty: not yet written */
 static int tint_dirty;
+static int16_t foe_x = 160, foe_y = 112;    /* vanishing point of the stars and the bolts */
 
 enum { G_DOT = 10, G_F, G_P, G_S, G_SP, G_L, NGLYPH };
 static const uint8_t font5x7[NGLYPH][7] = {
@@ -318,8 +321,8 @@ static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned 
         gun[i][0] = (int16_t)(left + pt[2u + i][0]);
         gun[i][1] = (int16_t)(top + pt[2u + i][1]);
     }
-    vp[0] = (int16_t)(left + WIN_W / 2 + (((int32_t)mb[2] * 205) >> 15));   /* 1.6 model radii ahead of the nose */
-    vp[1] = (int16_t)(top + WIN_H / 2 + (((int32_t)mb[6] * 205) >> 15));
+    vp[0] = foe_x;
+    vp[1] = foe_y;
     *fired = bolts_step(fl, bolt, fire, gun, vp);
     for (i = 0; i < NBOLT; i++) {
         uint16_t *s = sat + 4u * (BOLT_SPR + i);
@@ -379,7 +382,7 @@ int main(void)
     svp_command(k);
     svp_wait();
     left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
-    stars_step(0u, fl.speed, 0, 0, 0, sat, STAR_SPR, poll_svp);
+    stars_step(0u, fl.speed, 0, foe_x, foe_y, sat, STAR_SPR, poll_svp);
     ship_sprites(mb, left, top, n++, 0u, &fl, bolt, 0, &fired);
     star_tint(0u);
     scr_left = left; scr_top = top;
@@ -432,8 +435,9 @@ int main(void)
         h = flight_hyper(&fl);
         turn = (int16_t)(64 * (int16_t)p + (fl.a.roll - roll_prev) / 2);   /* 1/256 radian a frame, half the bank */
         roll_prev = fl.a.roll;
-        stars_step(p, fl.speed, turn, (int16_t)(-fl.vx * 3 / 2 * (int32_t)p), (int16_t)(-fl.vy * 3 / 2 * (int32_t)p),
-                   sat, STAR_SPR, poll_svp);
+        foe_x = (int16_t)(160 + (((int32_t)fl.a.yaw * 73) >> 11));    /* vanishing point: where the nose points */
+        foe_y = (int16_t)(112 + (((int32_t)fl.a.pitch * 41) >> 11));
+        stars_step(p, fl.speed, turn, foe_x, foe_y, sat, STAR_SPR, poll_svp);
         poll_svp();
         pad = pad_read();
         ship_sprites(mb, left, top, n++, h, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired);
