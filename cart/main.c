@@ -112,7 +112,7 @@
 #define HIT_WHITE  0x0EEEu                 /* the ship's colours during a hit flash */
 #define BAR_RED    0x022Eu                 /* life bar fill at 4 or less: RGB(7, 1, 1) */
 
-static volatile uint32_t dma_cmd;           /* the DMA-starting command word is written from RAM */
+void dma_go(uint32_t cmd);                  /* crt0.s: writes the DMA command from work RAM */
 volatile uint32_t vbl_total;               /* vertical blanks, counted by the V-interrupt (crt0.s vint) */
 volatile uint16_t dma_armed, blank_flag;   /* crt0.s hint: display off after line 215 when armed */
 volatile uint16_t fps_shown;                 /* last value shown: fps * 10 */
@@ -213,8 +213,7 @@ static void dma_regs(uint32_t words, uint32_t s)
 static void dma_svp_to_vram(uint32_t src, uint32_t dst, uint32_t bytes)
 {
     dma_regs(bytes >> 1, (src + 2u) >> 1);
-    dma_cmd = 0x40000080u | ((dst & 0x3FFFu) << 16) | (dst >> 14);
-    VDP_CTRL32 = dma_cmd;
+    dma_go(0x40000080u | ((dst & 0x3FFFu) << 16) | (dst >> 14));
     vram_addr(dst);                         /* the first word again, by the CPU */
     VDP_DATA = *(volatile uint16_t *)src;
 }
@@ -222,8 +221,7 @@ static void dma_svp_to_vram(uint32_t src, uint32_t dst, uint32_t bytes)
 static void dma_ram_to_vram(const void *src, uint32_t dst, uint32_t bytes)
 {
     dma_regs(bytes >> 1, ((uint32_t)src & 0xFFFFFFu) >> 1);
-    dma_cmd = 0x40000080u | ((dst & 0x3FFFu) << 16) | (dst >> 14);
-    VDP_CTRL32 = dma_cmd;
+    dma_go(0x40000080u | ((dst & 0x3FFFu) << 16) | (dst >> 14));
 }
 
 /* plane A name table: the window (cells 0..15 x 0..11) shows the pattern set at pattern base, high priority, palette

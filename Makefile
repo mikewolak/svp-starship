@@ -88,7 +88,7 @@ $(B)/sound.o: cart/sound.c cart/sound.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/sound.c
 $(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o $(B)/game.o cart/cart.ld
-	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o $(B)/game.o -lgcc
+	$(M68K)gcc -m68000 -nostdlib -Wl,--no-warn-rwx-segments -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o $(B)/game.o -lgcc
 	$(M68K)objcopy -O binary $(B)/m68k.elf $@
 $(B)/cart.raw: $(B)/m68k.bin cart/demo.s cart/common.inc $(B)/addr.inc $(B)/model.inc $(B)/iram.inc
 	$(SSP16AS) asm -I $(B) -b $(B)/m68k.bin -l $(B)/demo.lst -o $@ cart/demo.s

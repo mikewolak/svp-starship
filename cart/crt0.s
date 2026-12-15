@@ -123,3 +123,16 @@ exc_show:
         move.l  #0xC0000000, 0xC00004   | CRAM 0: red backdrop
         move.w  #0x000E, 0xC00000
 1:      bra.s   1b
+
+| DMA start from work RAM: void dma_go(uint32_t cmd) writes the command (the second word starts the DMA) to the VDP
+| control port.  It runs from RAM (section .data, copied there by _start): while the VDP takes the bus for a DMA whose
+| source is on the cartridge, the 68000's prefetch then reads RAM, not the cartridge.  Run from the cartridge, the
+| prefetch at the hand-back has been read wrong (a frame word in its place: an illegal instruction in mid-instruction).
+        .section .data.ramcode, "awx"
+        .even
+        .globl  dma_go
+dma_go:
+        move.l  4(%sp), 0xC00004
+        nop
+        nop
+        rts
