@@ -20,7 +20,8 @@
  * 7 x 7 pixels for s over 180, 3 x 3 over 110, else 3 pixels, red with a pink ring and a white core.
  * The view follows the ship: each frame the star field turns by 1/256 radian plus half the change of the ship's roll
  * (the view rolls with half the bank), and sweeps across the screen by -1.5 times the window's speed in x and y (a
- * turn or a climb moves the stars the other way).
+ * turn or a climb moves the stars the other way).  Both couplings fade with the hyperspace level h to g / 8 of their
+ * size, g = 8 - 3 h / 4 (a quarter at h = 8), so in hyperspace the streaks stay radial and straight.
  * The star colours (palette line 2, entries 1..3) move from grey and white to blue with the hyperspace level h (0..8):
  * each channel a + (b - a) h / 8, written in the blank window when h changes.
  * VRAM: pattern sets of 192 patterns (6 KB) at 0x0000 (frame parity 0) and 0x1800 (parity 1); the blank pattern 384
@@ -344,7 +345,7 @@ int main(void)
     static struct flight fl;
     static struct bolt bolt[NBOLT];
     unsigned i, r, frames = 0, rate, fps_val = 0, warm = 0, clean = 0, late, after_late = 0, n = 0, pad = 0, h;
-    int16_t left, top, scr_left, scr_top, turn, roll_prev = 0;
+    int16_t left, top, scr_left, scr_top, turn, roll_prev = 0, g;
     int fired;
     uint32_t vbl_base;
     uint16_t k;
@@ -430,10 +431,11 @@ int main(void)
         }
         /* sprites, colours and sound of frame kn */
         h = flight_hyper(&fl);
-        turn = (int16_t)(64 * (int16_t)p + (fl.a.roll - roll_prev) / 2);   /* 1/256 radian a frame, half the bank */
+        g = (int16_t)(8 - (3 * (int16_t)h) / 4);   /* view coupling, eighths: 8 at cruise, 2 in full hyperspace */
+        turn = (int16_t)(64 * (int16_t)p + (fl.a.roll - roll_prev) / 2 * g / 8);   /* 1/256 radian a frame, the bank */
         roll_prev = fl.a.roll;
-        stars_step(p, fl.speed, turn, (int16_t)(-fl.vx * 3 / 2 * (int32_t)p), (int16_t)(-fl.vy * 3 / 2 * (int32_t)p),
-                   sat, STAR_SPR, poll_svp);
+        stars_step(p, fl.speed, turn, (int16_t)(-fl.vx * 3 / 2 * g / 8 * (int32_t)p),
+                   (int16_t)(-fl.vy * 3 / 2 * g / 8 * (int32_t)p), sat, STAR_SPR, poll_svp);
         poll_svp();
         pad = pad_read();
         ship_sprites(mb, left, top, n++, h, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired);
