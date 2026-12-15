@@ -88,7 +88,7 @@ static void sincos(int32_t t, int32_t *s, int32_t *c)
     *c = 16384 - t2 / 2 + qm(qm(t2, t2), 683);
 }
 
-void scene_frame(const struct attitude *at, int16_t expl, int16_t mb[MBOX_WORDS])
+void scene_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_t mb[MBOX_WORDS])
 {
     int32_t sr, cr, sy, cy, sp, cp, t2[2], a[3][3], r[3][3];
     unsigned i, k;
@@ -112,17 +112,32 @@ void scene_frame(const struct attitude *at, int16_t expl, int16_t mb[MBOX_WORDS]
     }
     mb[3] = OX * 128;
     mb[7] = OY * 128;
-    mb[14] = expl;
-    for (i = 0; i < SCENE_NPART; i++) mb[15u + i] = (int16_t)i;
+    mb[14] = wire;
+    mb[15] = mb[16] = 0;
+    mb[17] = 32767;
+    if (shards > 0) {                          /* flight out fast, then slower; turning; shrinking */
+        int32_t u = 80 - shards, e;
+        if (u < 0) u = 0;
+        e = 32767 - (u * u * 41) / 8;
+        mb[15] = (int16_t)(e < 1 ? 1 : e);
+        mb[16] = (int16_t)(3 * shards);
+        mb[17] = (int16_t)(32767 - 160 * shards < 9000 ? 9000 : 32767 - 160 * shards);
+    }
+    for (i = 0; i < SCENE_NPART; i++) mb[18u + i] = (int16_t)i;
 }
 
-void scene_test(unsigned t, struct attitude *a, int16_t *expl)
+void scene_test(unsigned t, struct attitude *a, int16_t *wire, int16_t *shards)
 {
-    *expl = 0;
-    if (t >= NSCRIPT + NGRID) {                /* explosion: scripted attitude 8 i, distance 512 (i + 1) */
-        t -= NSCRIPT + NGRID;
-        *expl = (int16_t)(512u * (t + 1u));
+    *wire = 0;
+    *shards = 0;
+    if (t >= NSCRIPT + NGRID + 8u) {          /* shards: scripted attitude 8 i, frame 2 i + 1 */
+        t -= NSCRIPT + NGRID + 8u;
+        *shards = (int16_t)(2u * t + 1u);
         t *= 8u;
+    } else if (t >= NSCRIPT + NGRID) {         /* wire: scripted attitude 64 i */
+        t -= NSCRIPT + NGRID;
+        *wire = 1;
+        t *= 64u;
     }
     if (t < NSCRIPT) {
         uint16_t ph = (uint16_t)(t << 7);

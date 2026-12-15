@@ -13,6 +13,7 @@
 #define NESHOT    6
 #define NSHARD    8
 #define LIFE_MAX  16
+#define WIRE_FRAMES 30             /* the green wire before the shards: half a second */
 #define ART_PAT   760u             /* first pattern of gen/art.h in VRAM (0x5F00) */
 
 /* sound events of a frame */
@@ -20,7 +21,8 @@ struct game_events { int enemy_fire, enemy_boom, ship_hit, ship_boom; };
 
 struct game {
     int16_t life;                  /* 0..LIFE_MAX */
-    int16_t expl;                  /* the ship's explosion distance, Q15 of its radius (0: whole) */
+    int16_t wire;                  /* the ship drawn as a wire: frame 1..WIRE_FRAMES of it (0: not) */
+    int16_t shards;                /* the ship broken into shards: frames since (0: not) */
     int16_t dead;                  /* frames since the ship exploded (0: alive) */
     int16_t hit_flash;             /* frames of the ship's hit flash left */
     uint16_t kills;

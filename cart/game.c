@@ -3,27 +3,31 @@
  * Project svp-starship, Mike Wolak, EPROM Foundry Inc.
  * SPDX-License-Identifier: GPL-3.0-only
  *
- * Enemies (at most NENEMY): one is born every 40..129 frames at depth 1000, x in -500..499, y in -350..349 (the units
+ * Enemies (at most NENEMY): one is born every 40..129 frames at depth 1000, x in -250..249, y in -150..149 (the units
  * of the star field), and flies in by 3 + v / 2 units a frame (v the star speed, units a frame), weaving across by
- * 120..247 units as a sine of its own phase; the view's sweep moves it as it moves the stars (x by sweep z / 25600,
- * y by sweep z / 23808).  It is drawn at (160 + 100 x / z, 112 + 93 y / z) as a sprite of 32, 24, 16 or 8 pixels
- * (depth under 220, 400, 650, else), banked toward its weave (5 frames of gen/art.h), palette line 3.  It passes the
+ * 60..123 units as a sine of its own phase (150..349 phase steps of 65536 a frame); each frame its line moves 1/64 of
+ * the way back to the centre of the view, and the view's sweep moves it as it moves the stars (x by sweep z / 25600,
+ * y by sweep z / 23808, as 41 (sweep z / 1024) / 1024 and 44 (sweep z / 1024) / 1024).  It is drawn at
+ * (160 + x FX[z] / 1024, 112 + y FY[z] / 1024) (the projection tables of cart/stars.c) as a sprite of 32, 24, 16 or 8
+ * pixels (depth under 220, 400, 650, else), banked toward its weave (5 frames of gen/art.h), palette line 3.  It passes the
  * ship below depth 90 and leaves.
- * Its shots: between depths 900 and 250 an enemy fires every 50..119 frames at the centre of the ship's window as it
- * is then; the shot flies on the screen from the enemy to that point in 45 frames (8 x 8, then 16 x 16 from the half
- * way), and hits when the ship's centre is then within 34 pixels across and 16 down of it: 2 of LIFE_MAX lost and an
- * 8-frame flash.  So moving away from the point dodges the shot.
- * Bolts: a bolt that has left the guns (distance factor s under 230) hits an enemy whose sprite, 2 pixels larger each
- * side, holds the bolt and whose depth is within 220 of the bolt's, 60 + 5 (256 - s) (60 at the guns, 1020 at the
+ * Its shots: between depths 900 and 250, and while it is on the screen (x 17..303, y 17..199), an enemy fires every
+ * 50..119 frames at the centre of the ship's window as it is then; the shot flies on the screen from the enemy to that
+ * point in 45 frames (8 x 8, then 16 x 16 from the half way), and hits when the ship's centre is then within 34 pixels
+ * across and 16 down of it: 2 of LIFE_MAX lost and an 8-frame flash.  So moving away from the point dodges the shot.
+ * Bolts: a bolt that has left the guns (distance factor s under 230) hits an enemy whose sprite, 6 pixels larger each
+ * side, holds the bolt and whose depth is within 300 of the bolt's, 60 + 5 (256 - s) (60 at the guns, 1020 at the
  * vanishing point); 2 hits destroy it: a 10-frame flash and 4 shards flying out for 28 frames.
- * With no life left the ship explodes: its explosion distance grows by 600 a frame to 32767 (cart/iram.s moves each
- * face out along its normal), and after 150 frames the ship is whole again with full life.
+ * With no life left the ship is drawn as a bright green wire for WIRE_FRAMES frames (cart/iram.s wire mode, the colour
+ * set by cart/main.c), then breaks into shards (cart/iram.s, cart/scene.c) with the explosion sound, and after 150
+ * frames more it is whole again with full life.
  * Life bar: 4 sprites of 4 x 1 cells at (96 + 32 i, 8), each holding life - 4 i quarters (0..4).
  * Random numbers: xorshift rnd ^= rnd << 13, rnd ^= rnd >> 17, rnd ^= rnd << 5.
  */
 #include "game.h"
 #include "scene.h"
 #include "art.h"
+#include "stars.h"
 
 #define CRUISE_Z  1000
 #define PASS_Z    90
@@ -47,7 +51,7 @@ static int16_t iabs(int16_t v) { return v < 0 ? (int16_t)-v : v; }
 void game_init(struct game *g)
 {
     unsigned i;
-    g->life = LIFE_MAX; g->expl = 0; g->dead = 0; g->hit_flash = 0; g->kills = 0;
+    g->life = LIFE_MAX; g->wire = 0; g->shards = 0; g->dead = 0; g->hit_flash = 0; g->kills = 0;
     for (i = 0; i < NENEMY; i++) en[i].state = 0;
     for (i = 0; i < NESHOT; i++) es[i].t = -1;
     for (i = 0; i < NSHARD; i++) sh[i].life = 0;
@@ -90,8 +94,10 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
     if (g->hit_flash) g->hit_flash--;
     if (g->dead) {
         g->dead++;
-        g->expl = (int16_t)(g->dead * 600 > 32767 ? 32767 : g->dead * 600);
-        if (g->dead > 150) { g->dead = 0; g->expl = 0; g->life = LIFE_MAX; }
+        g->wire = (int16_t)(g->dead <= WIRE_FRAMES ? g->dead : 0);
+        g->shards = (int16_t)(g->dead > WIRE_FRAMES ? g->dead - WIRE_FRAMES : 0);
+        if (g->shards == 1) ev->ship_boom = 1;
+        if (g->dead > WIRE_FRAMES + 150) { g->dead = 0; g->wire = 0; g->shards = 0; g->life = LIFE_MAX; }
     }
 
     /* births */
@@ -101,8 +107,8 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
             if (!en[i].state) {
                 struct enemy *e = &en[i];
                 e->state = 1; e->hp = 2; e->z = CRUISE_Z;
-                e->x0 = (int16_t)(rrange(1000) - 500); e->y0 = (int16_t)(rrange(700) - 350);
-                e->amp = (int16_t)(120 + rrange(128)); e->ph = rnd16(); e->dph = (uint16_t)(300 + rrange(400));
+                e->x0 = (int16_t)(rrange(500) - 250); e->y0 = (int16_t)(rrange(300) - 150);
+                e->amp = (int16_t)(60 + rrange(64)); e->ph = rnd16(); e->dph = (uint16_t)(150 + rrange(200));
                 e->cool = (int16_t)(30 + rrange(60));
                 break;
             }
@@ -112,6 +118,7 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
     for (i = 0; i < NENEMY; i++) {
         struct enemy *e = &en[i];
         uint16_t *s = sat + 4u * (e_spr + i);
+        int16_t t;
         if (e->state == 2) {                       /* exploding: flash */
             int16_t f = (int16_t)((e->t >> 2) & 1);
             spr(s, (int16_t)(e->sx - 8), (int16_t)(e->sy - 8), 0x0500, (uint16_t)(0x4000u | (ART_PAT + ART_FLASH + 4u * (uint16_t)f)));
@@ -120,14 +127,16 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         }
         if (e->state != 1) { hide(s); continue; }
         e->z = (int16_t)(e->z - 3 - (int16_t)(speed >> 9));
-        e->x0 = (int16_t)(e->x0 + (int16_t)(((int32_t)sweep_x * e->z) / 25600));
-        e->y0 = (int16_t)(e->y0 + (int16_t)(((int32_t)sweep_y * e->z) / 23808));
+        t = (int16_t)(((int32_t)sweep_x * e->z) >> 10);           /* sweep z / 1024 */
+        e->x0 = (int16_t)(e->x0 - (e->x0 >> 6) + (((int32_t)t * 41) >> 10));   /* back toward the centre, and swept */
+        t = (int16_t)(((int32_t)sweep_y * e->z) >> 10);
+        e->y0 = (int16_t)(e->y0 - (e->y0 >> 6) + (((int32_t)t * 44) >> 10));
         e->ph = (uint16_t)(e->ph + e->dph);
         {
             int16_t x = (int16_t)(e->x0 + (int16_t)(((int32_t)e->amp * scene_fsin(e->ph)) >> 14)), c, b, k;
             if (e->z < PASS_Z) { e->state = 0; hide(s); continue; }
-            e->sx = (int16_t)(160 + (int16_t)(((int32_t)x * 100) / e->z));
-            e->sy = (int16_t)(112 + (int16_t)(((int32_t)e->y0 * 93) / e->z));
+            e->sx = (int16_t)(160 + (int16_t)(((int32_t)x * stars_fx[e->z]) >> 10));
+            e->sy = (int16_t)(112 + (int16_t)(((int32_t)e->y0 * stars_fy[e->z]) >> 10));
             if (e->sx < -40 || e->sx > 360 || e->sy < -40 || e->sy > 264) { e->state = 0; hide(s); continue; }
             k = e->z < 220 ? 0 : e->z < 400 ? 1 : e->z < 650 ? 2 : 3;
             c = scene_fsin((uint16_t)(e->ph + 16384u));
@@ -139,7 +148,7 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
                 (uint16_t)(0x6000u | (ENEMY_PAT + 30u * (uint16_t)b + tile_off[k])));
         }
         if (e->cool > 0) e->cool--;
-        else if (e->z < 900 && e->z > 250 && !g->dead) {
+        else if (e->z < 900 && e->z > 250 && !g->dead && e->sx > 16 && e->sx < 304 && e->sy > 16 && e->sy < 200) {
             for (j = 0; j < NESHOT; j++)
                 if (es[j].t < 0) {
                     es[j].x0 = e->sx; es[j].y0 = e->sy; es[j].tx = scx; es[j].ty = scy; es[j].t = 0;
@@ -156,8 +165,8 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         if (!bolt[j].s || bolt[j].s >= 230) continue;
         for (i = 0; i < NENEMY; i++) {
             struct enemy *e = &en[i];
-            if (e->state != 1 || iabs((int16_t)(zb - e->z)) > 220) continue;
-            if (iabs((int16_t)(bpos[j][0] - e->sx)) <= e->half + 2 && iabs((int16_t)(bpos[j][1] - e->sy)) <= e->half + 2) {
+            if (e->state != 1 || iabs((int16_t)(zb - e->z)) > 300) continue;
+            if (iabs((int16_t)(bpos[j][0] - e->sx)) <= e->half + 6 && iabs((int16_t)(bpos[j][1] - e->sy)) <= e->half + 6) {
                 bolt[j].s = 0;
                 if (--e->hp <= 0) { explode(e); g->kills++; ev->enemy_boom = 1; }
                 break;
@@ -181,7 +190,7 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
                 g->life = (int16_t)(g->life - 2);
                 g->hit_flash = 8;
                 ev->ship_hit = 1;
-                if (g->life <= 0) { g->life = 0; g->dead = 1; ev->ship_boom = 1; }
+                if (g->life <= 0) { g->life = 0; g->dead = 1; g->wire = 1; }
             }
             continue;
         }

@@ -106,7 +106,37 @@ static void rows(uint16_t j, int16_t n, uint16_t *xl, uint16_t dl, uint16_t *xs,
     }
 }
 
-static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, const uint16_t *pw, uint16_t dxo, uint16_t dyo)
+#define SINT_BASE  0x7800u
+#define DIRX_BASE  0x7900u
+#define DIRY_BASE  0x7980u
+
+static uint16_t tri_count;
+
+/* shard: as cart/iram.s shatter; t[k][1] in rows on entry and on return */
+static void shatter(uint16_t t[3][2])
+{
+    uint16_t cxs, cys, ofx, ofy, a, snv, csv;
+    unsigned k;
+    for (k = 0; k < 3u; k++) t[k][1] = (uint16_t)(t[k][1] << 7);
+    cxs = hmul((uint16_t)(((int16_t)t[0][0] >> 1) + ((int16_t)t[1][0] >> 1) + ((int16_t)t[2][0] >> 1)), 21845);
+    cys = hmul((uint16_t)(((int16_t)t[0][1] >> 1) + ((int16_t)t[1][1] >> 1) + ((int16_t)t[2][1] >> 1)), 21845);
+    ofx = hmul((uint16_t)(cxs - 8192u + prog[DIRX_BASE + (tri_count & 0x7Fu)]), mbx[15]);
+    ofy = hmul((uint16_t)(cys - 6144u + prog[DIRY_BASE + (tri_count & 0x7Fu)]), mbx[15]);
+    a = mbx[16];
+    if (tri_count & 1u) a = (uint16_t)(a + mbx[16]);
+    if (tri_count & 2u) a = (uint16_t)-a;
+    snv = hmul(prog[SINT_BASE + (a & 0xFFu)], mbx[17]);
+    csv = hmul(prog[SINT_BASE + ((a + 0x40u) & 0xFFu)], mbx[17]);
+    for (k = 0; k < 3u; k++) {
+        int16_t dx = (int16_t)(t[k][0] - cxs), dy = (int16_t)(t[k][1] - cys);
+        uint32_t px = (uint32_t)(2 * dx * (int16_t)csv) - (uint32_t)(2 * dy * (int16_t)snv);
+        uint32_t py = (uint32_t)(2 * dx * (int16_t)snv) + (uint32_t)(2 * dy * (int16_t)csv);
+        t[k][0] = (uint16_t)((px >> 16) + cxs + ofx);
+        t[k][1] = hmul((uint16_t)((py >> 16) + cys + ofy), 0x100);
+    }
+}
+
+static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, const uint16_t *pw)
 {
     uint16_t t[3][2], s[2], xl, dl, xs, ds;
     unsigned a, b, k;
@@ -114,10 +144,10 @@ static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, cons
     t[0][0] = r1m[(i0 + 0x10u) & 0xFFu]; t[0][1] = r1m[(i0 + 0x40u) & 0xFFu];
     t[1][0] = r1m[(i1 + 0x10u) & 0xFFu]; t[1][1] = r1m[(i1 + 0x40u) & 0xFFu];
     t[2][0] = r1m[(i2 + 0x10u) & 0xFFu]; t[2][1] = r1m[(i2 + 0x40u) & 0xFFu];
-    for (k = 0; k < 3u; k++) {               /* moved by the explosion; outside the window: not drawn */
-        t[k][0] = (uint16_t)(t[k][0] + dxo);
+    tri_count++;
+    if (mbx[15]) shatter(t);
+    for (k = 0; k < 3u; k++) {               /* outside the window: not drawn */
         if (t[k][0] & 0xC000u) return;
-        t[k][1] = (uint16_t)(t[k][1] + dyo);
         if ((t[k][1] & 0x8000u) || (int16_t)(t[k][1] - 96u) >= 0) return;
     }
     for (k = 0; k < 3u; k++) {
@@ -135,6 +165,30 @@ static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, cons
     rows(t[1][1], (int16_t)(t[2][1] - t[1][1]), &xl, dl, &xs, ds, pw);
 }
 
+/* line from vertex i0 to i1 in colour 15: as cart/iram.s line and pix */
+static void edge(const uint16_t *r1m, uint16_t i0, uint16_t i1)
+{
+    static const uint16_t ptab[4] = { 0xF000, 0x0F00, 0x00F0, 0x000F };
+    uint16_t px = r1m[(i0 + 0x10u) & 0xFFu], py = (uint16_t)(r1m[(i0 + 0x40u) & 0xFFu] << 7);
+    uint16_t nx = r1m[(i1 + 0x10u) & 0xFFu], ny = (uint16_t)(r1m[(i1 + 0x40u) & 0xFFu] << 7);
+    int16_t adx = (int16_t)(hmul(nx, 0x100) - hmul(px, 0x100)), ady = (int16_t)(hmul(ny, 0x100) - hmul(py, 0x100)), n;
+    uint16_t r, sx, sy, xx = px, yy = py;
+    if (adx < 0) adx = (int16_t)-adx;
+    if (ady < 0) ady = (int16_t)-ady;
+    n = (int16_t)(adx - ady) < 0 ? ady : adx;
+    r = prog[(uint16_t)(n + RECIP_BASE)];
+    sx = hmul((uint16_t)(nx - px), r);
+    sy = hmul((uint16_t)(ny - py), r);
+    for (;;) {
+        uint16_t t = hmul(xx, 0x100);
+        ow_write((uint16_t)((yy & 0xFF80u) + (uint16_t)((int16_t)t >> 2) + bufoff_g), ptab[t & 3u]);
+        writes++;
+        if (--n < 0) break;
+        xx = (uint16_t)(xx + sx);
+        yy = (uint16_t)(yy + sy);
+    }
+}
+
 static unsigned render(unsigned k)
 {
     uint16_t r1m[256];   /* SSP RAM1: (r7|00..10) at 0..2, vertex x at 0x10.., rows at 0x40.. */
@@ -142,11 +196,12 @@ static unsigned render(unsigned k)
     for (i = 0; i < MBOX_WORDS; i++) mbx[i] = dram[MBOX_BASE + i];
     bufoff_g = (uint16_t)((k & 1u) << 6);
     writes = 0;
+    tri_count = 0;
     memset(r1m, 0, sizeof r1m);
     for (j = 0; j < WIN_H; j++)
         for (i = 0; i < 32u; i++) dram[FB_STRIDE * j + bufoff_g + i] = 0;
     for (oi = 0; oi < SCENE_NPART; oi++) {
-        uint16_t stream = prog[(uint16_t)(mbx[15u + oi] + PIDX_BASE)], nv, nq;
+        uint16_t stream = prog[(uint16_t)(mbx[18u + oi] + PIDX_BASE)], nv, nq;
         nv = prog[stream++];
         for (i = 0; (int16_t)(nv - 1u - i) >= 0; i++) {
             uint16_t v[3], nx, ny;
@@ -160,23 +215,22 @@ static unsigned render(unsigned k)
         }
         nq = prog[stream++];
         for (i = 0; (int16_t)(nq - 1u - i) >= 0; i++) {
-            uint16_t n[3], q[4], pw[4], v, m, dxo, dyo;
+            uint16_t n[3], q[4], pw[4], v, m;
             int32_t d;
             n[0] = prog[stream++]; n[1] = prog[stream++]; n[2] = prog[stream++];
             for (j = 0; j < 4u; j++) q[j] = prog[stream++];
             m = prog[stream++];
             r1m[0] = n[0]; r1m[1] = n[1]; r1m[2] = n[2];
-            if (sum3(n, mbx + 11) < 0) continue;
+            if (mbx[14]) {                   /* wire: the four edges */
+                edge(r1m, q[0], q[1]); edge(r1m, q[1], q[2]); edge(r1m, q[2], q[3]); edge(r1m, q[3], q[0]);
+                continue;
+            }
+            if (!mbx[15] && sum3(n, mbx + 11) < 0) continue;   /* shards: both sides */
             d = sum3(n, mbx + 8);
             v = (uint16_t)(hmul(d < 0 ? 0 : hi(d), 400) + 24u + m);
             for (j = 0; j < 4u; j++) pw[j] = prog[(uint16_t)(v + QW_BASE + 0x100u * j)];
-            dxo = dyo = 0;
-            if (mbx[14]) {                   /* explosion offsets: as cart/iram.s */
-                dxo = hmul(hi(sum3(n, mbx)), mbx[14]);
-                dyo = hmul(hmul(hi(sum3(n, mbx + 4)), mbx[14]), 0x100);
-            }
-            tri(r1m, q[0], q[1], q[2], pw, dxo, dyo);
-            tri(r1m, q[0], q[2], q[3], pw, dxo, dyo);
+            tri(r1m, q[0], q[1], q[2], pw);
+            tri(r1m, q[0], q[2], q[3], pw);
         }
     }
     return writes;
@@ -255,9 +309,9 @@ int main(int argc, char **argv)
     if (frame >= 0) {
         int16_t mb[MBOX_WORDS];
         struct attitude at;
-        int16_t expl;
-        scene_test((unsigned)frame, &at, &expl);
-        scene_frame(&at, expl, mb);
+        int16_t wire, shards;
+        scene_test((unsigned)frame, &at, &wire, &shards);
+        scene_frame(&at, wire, shards, mb);
         for (i = 0; i < MBOX_WORDS; i++) dram[MBOX_BASE + i] = (uint16_t)mb[i];
         if (!quiet) printf("frame %ld: view written\n", frame);
     }

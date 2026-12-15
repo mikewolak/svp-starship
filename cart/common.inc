@@ -3,7 +3,7 @@
 ; SPDX-License-Identifier: GPL-3.0-only
 ;
 ; RAM0: 0x00..0x02 (r3|00..r3|10) constants: the PM4 mode of the span writes, the IRAM addresses of MASKL and MASKR;
-; 0x10..0x2F and 0x60..0x6F variables; 0x30.. the mailbox (view, light, view direction, explosion, part order).
+; 0x10..0x2F and 0x60..0x6F variables; 0x30..0x4F the mailbox (view, light, view direction, wire, shards, part order) and line variables.
 ; RAM1: 0x00..0x02 (r7|00..r7|10) the point or normal being read; 0x10..0x28 the window x of the part's vertices
 ; (9.7 pixels); 0x40..0x6F their window rows.
 K       equ 0x10        ; command from the 68000
@@ -41,9 +41,17 @@ X1      equ 0x2F        ; span: pixel after the last
 MAT     equ 0x30        ; view: MXX, MXY, MXZ, OX, MYX, MYY, MYZ, OY
 LGT     equ 0x38        ; light direction in model space, Q14
 VW      equ 0x3B        ; direction toward the viewer in model space, Q14
-EXPL    equ 0x3E        ; explosion: distance of each face along its normal, Q15 of the model radius (0: whole)
-ORD     equ 0x3F        ; part order, drawn first to last
-MBOX_W  equ 15 + NPART
+WIRE    equ 0x3E        ; not 0: the edges of every face drawn in colour 15, no fill
+EXPL    equ 0x3F        ; not 0: shards; the distance factor of their flight out, Q15
+EROT    equ 0x40        ; shards: turn, 256 a turn (times 1, 2 or 3 by the triangle)
+ESC     equ 0x41        ; shards: size, Q15
+ORD     equ 0x42        ; part order, drawn first to last
+MBOX_W  equ 18 + NPART
+LSY     equ 0x4A        ; line: step a pixel in y, 9.7
+XX      equ 0x4B        ; line: position, 9.7
+YY      equ 0x4C
+PAT     equ 0x4D        ; line: pixel word for the overwrite write
+T2      equ 0x4E        ; scratch
 W0      equ 0x60        ; span: first word
 NW      equ 0x61        ; span: words after the first
 M       equ 0x62        ; span: mask of the first word
@@ -54,8 +62,24 @@ NX      equ 0x66        ; transformed point, 9.7 pixels
 NY      equ 0x67
 PW      equ 0x68        ; 0x68..0x6B: the quad's pixel words of dither rows 0..3
 QM      equ 0x6C        ; quad: material offset (0 hull, 128 trim)
-DXO     equ 0x6D        ; quad: explosion offset, window x (9.7)
-DYO     equ 0x6E        ; quad: explosion offset, rows
+DXV     equ 0x6D        ; shard vertex: offset from the centre, 9.7 (x, y; in this order)
+DYV     equ 0x6E
+TRI     equ 0x70        ; triangles begun in this frame
+CXS     equ 0x71        ; shard: centre, 9.7 (x and y)
+CYS     equ 0x72
+OFX     equ 0x73        ; shard: offset, 9.7
+OFY     equ 0x74
+CSV     equ 0x75        ; shard: cos and sin of its turn times its size, Q15
+SNV     equ 0x76
+VV      equ 0x77        ; scratch
+LPX     equ 0x78        ; line: from (LPX, LPY) to (LNX, LNY), 9.7
+LPY     equ 0x79
+LNX     equ 0x7A
+LNY     equ 0x7B
+ADX     equ 0x7C        ; line: |dx|, |dy| in pixels
+ADY     equ 0x7D
+CNTL    equ 0x7E        ; line: pixels left - 1
+LSX     equ 0x7F        ; line: step a pixel in x, 9.7
 XVB     equ 0x10        ; RAM1: vertex x
 YRB     equ 0x40        ; RAM1: vertex row
 
@@ -66,3 +90,4 @@ MODE_IRAM  equ 0x081C   ; PMC mode: IRAM (address bits 20..16 = 0x1C), increment
 IRAM_PM    equ 0x8000   ; IRAM word 0 as PM address 0x1C8000 (svpdoc.txt section 3)
 MASKL      equ 0x03F8   ; IRAM: masks of the first word of a span by x0 & 3
 MASKR      equ 0x03FC   ; IRAM: masks of the last word by x1 & 3
+PTAB       equ 0x03F4   ; IRAM: pixel words of positions 0..3, colour 15 (lines)

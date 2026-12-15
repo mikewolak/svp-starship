@@ -118,7 +118,6 @@ static uint16_t sat[4u * NSPR];             /* sprite table image */
 static uint16_t tint[3];                    /* star colours (palette line 2, entries 1..3) for the next copy */
 static unsigned tint_level = 99u;           /* hyperspace level of tint; tint_dirty: not yet written */
 static int tint_dirty;
-static int16_t expl;                        /* explosion distance of the ship, Q15 of its radius (0: whole) */
 
 enum { G_DOT = 10, G_F, G_P, G_S, G_SP, G_L, NGLYPH };
 static const uint8_t font5x7[NGLYPH][7] = {
@@ -386,7 +385,7 @@ int main(void)
     /* the first frame, synchronously; then frames 3, 4, ... in the loop */
     period = MIN_PERIOD;
     k = 2;
-    scene_frame(&fl.a, expl, mb);
+    scene_frame(&fl.a, 0, 0, mb);
     mailbox(mb);
     svp_command(k);
     svp_wait();
@@ -396,7 +395,7 @@ int main(void)
     star_tint(0u);
     scr_left = left; scr_top = top;
     flight_step(&fl, 0u);
-    scene_frame(&fl.a, expl, mb);                  /* frame 3 */
+    scene_frame(&fl.a, 0, 0, mb);               /* frame 3 */
     left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
     vdp_reg(1, REG1_ON);
     ints_on();
@@ -431,6 +430,11 @@ int main(void)
                     for (i = 1; i < 16u; i++) VDP_DATA = (pal_now & 1u) ? HIT_WHITE : scene_cram[16u + i];
                     cram_addr(2u * 61u);
                     VDP_DATA = (pal_now & 2u) ? BAR_RED : scene_cram[61];
+                    if (pal_now & 4u) {        /* the wire: line 1 colour 15, green pulsing */
+                        static const uint16_t glow[4] = { 0x04E4, 0x08E8, 0x0CEC, 0x08E8 };
+                        cram_addr(2u * 31u);
+                        VDP_DATA = glow[(pal_now >> 3) & 3u];
+                    }
                 }
                 if (tint_dirty) {
                     cram_addr(2u * 33u);     /* palette line 2, entries 1..3 */
@@ -463,15 +467,15 @@ int main(void)
         ship_sprites(mb, left, top, n++, h, !gm.dead, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired, bpos);
         game_step(&gm, fl.speed, bolt, bpos, (int16_t)(left + WIN_W / 2), (int16_t)(top + WIN_H / 2), swx, swy, sat,
                   ENEMY_SPR, ESHOT_SPR, SHARD_SPR, LIFE_SPR, &ev);
-        pal_state = ((gm.hit_flash & 2) ? 1u : 0u) | (gm.life <= 4 ? 2u : 0u);
-        expl = gm.expl;
+        pal_state = ((gm.hit_flash & 2) ? 1u : 0u) | (gm.life <= 4 ? 2u : 0u) |
+                    (gm.wire ? 4u | ((unsigned)(gm.wire >> 1) & 3u) << 3 : 0u);   /* the wire glows */
         star_tint(h);
         scr_left = left; scr_top = top;
         sound_frame(fl.speed, (pad & PAD_C) != 0u, fired, ev.enemy_fire, ev.enemy_boom, ev.ship_boom);
         poll_svp();
         /* the flight to the frame after kn */
         for (i = 0; i < p; i++) flight_step(&fl, pad);
-        scene_frame(&fl.a, expl, mb);
+        scene_frame(&fl.a, gm.wire ? 1 : 0, gm.shards, mb);
         left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
         while (!answered) poll_svp();
         lines = t_ans - t_cmd;

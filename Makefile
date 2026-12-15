@@ -13,12 +13,12 @@ M68K     ?= m68k-elf-
 CORE     ?= genesis_plus_gx_libretro.dylib
 M68KFLAGS = -m68000 -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -std=c99
 CC        = cc
-CFLAGS    = -std=c99 -O2 -Wall -Wextra -pedantic -DPROG_VERSION='"$(VERSION)"'
+CFLAGS    = -std=c99 -O2 -Wall -Wextra -pedantic -D_XOPEN_SOURCE=700 -DPROG_VERSION='"$(VERSION)"'
 B         = gen
 T         = tools
 
 # scene frames checked by make check (all 512 with CHECK_FRAMES="$$(seq 0 511)")
-CHECK_FRAMES = $$(seq 0 700)
+CHECK_FRAMES = $$(seq 0 708)
 # emulator frames captured by make shots (60 a second)
 SHOT_FRAMES = 60 90 120 150 180 240 300 360 420 480 540 600
 SHOT_RUN    = 620

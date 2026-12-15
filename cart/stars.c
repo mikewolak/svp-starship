@@ -62,6 +62,7 @@ void stars_loop(struct star *st, uint16_t *s, unsigned n, const struct star_ctx 
 
 static struct star st[STARS];
 static int16_t fx[STAR_FAR + 1], fy[STAR_FAR + 1];
+const int16_t *const stars_fx = fx, *const stars_fy = fy;
 static int16_t kx[17], ky[17];                /* sweep factors of the depth bands z >> 6 */
 static int16_t streak_tab[2][48];             /* per class: head x [16], head y [16], sprite word [16] */
 static struct star_ctx ctx;

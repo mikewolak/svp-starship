@@ -12,6 +12,9 @@
 #define STAR_PAT       385u        /* far, middle, near dots at 385..387 */
 #define STREAK_PAT     432u        /* streaks: 16 short (2 x 2 cells) from 432, 16 long (4 x 4) from 496, to 751 */
 
+/* the projection tables FX, FY of the star field, indexed by depth 48..1024 */
+extern const int16_t *const stars_fx, *const stars_fy;
+
 /* projection tables, streak patterns (written to VRAM through the VDP data port at pattern STREAK_PAT) and the
  * first stars */
 void stars_init(void);
