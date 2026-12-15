@@ -13,5 +13,5 @@ for n in "$@"; do
     f=$(printf '%04d' "$n")
     sips -s format png "gen/play/p_$f.ppm" --out "gen/play/p_$f.png" >/dev/null 2>&1 || true
     echo "frame $n: FPS x10 $(rd "$f" fps_shown), period $(rd "$f" period), late $(rd "$f" misses)," \
-         "DMA late $(rd "$f" dma_late), DMA end V $(rd "$f" dma_vc), ready V $(rd "$f" ready_vc)"
+         "DMA late $(rd "$f" dma_late), DMA end V $(rd "$f" dma_vc), ready V $(rd "$f" ready_vc), ready max $(rd "$f" ready_max)"
 done

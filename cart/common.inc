@@ -3,7 +3,7 @@
 ; SPDX-License-Identifier: GPL-3.0-only
 ;
 ; RAM0: 0x00..0x02 (r3|00..r3|10) constants: the PM4 mode of the span writes, the IRAM addresses of MASKL and MASKR;
-; 0x10..0x2F and 0x60..0x6F variables; 0x30.. the mailbox (view, light, view direction, part order).
+; 0x10..0x2F and 0x60..0x6F variables; 0x30.. the mailbox (view, light, view direction, explosion, part order).
 ; RAM1: 0x00..0x02 (r7|00..r7|10) the point or normal being read; 0x10..0x28 the window x of the part's vertices
 ; (9.7 pixels); 0x40..0x6F their window rows.
 K       equ 0x10        ; command from the 68000
@@ -41,8 +41,9 @@ X1      equ 0x2F        ; span: pixel after the last
 MAT     equ 0x30        ; view: MXX, MXY, MXZ, OX, MYX, MYY, MYZ, OY
 LGT     equ 0x38        ; light direction in model space, Q14
 VW      equ 0x3B        ; direction toward the viewer in model space, Q14
-ORD     equ 0x3E        ; part order, drawn first to last
-MBOX_W  equ 14 + NPART
+EXPL    equ 0x3E        ; explosion: distance of each face along its normal, Q15 of the model radius (0: whole)
+ORD     equ 0x3F        ; part order, drawn first to last
+MBOX_W  equ 15 + NPART
 W0      equ 0x60        ; span: first word
 NW      equ 0x61        ; span: words after the first
 M       equ 0x62        ; span: mask of the first word
@@ -53,6 +54,8 @@ NX      equ 0x66        ; transformed point, 9.7 pixels
 NY      equ 0x67
 PW      equ 0x68        ; 0x68..0x6B: the quad's pixel words of dither rows 0..3
 QM      equ 0x6C        ; quad: material offset (0 hull, 128 trim)
+DXO     equ 0x6D        ; quad: explosion offset, window x (9.7)
+DYO     equ 0x6E        ; quad: explosion offset, rows
 XVB     equ 0x10        ; RAM1: vertex x
 YRB     equ 0x40        ; RAM1: vertex row
 

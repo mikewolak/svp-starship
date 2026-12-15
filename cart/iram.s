@@ -53,6 +53,24 @@
         ld ram0[TY], A
         .endm
 
+; vertex (TX, TY) moved by the quad's explosion offset; outside the window (x not in 0..0x3FFF, row not in 0..95):
+; the triangle is not drawn
+        .macro MOVECLIP TX, TY
+        ld A, ram0[TX]
+        add A, ram0[DXO]
+        ld ram0[TX], A
+        andi A, 0xC000
+        bra z=0, tri_end
+        ld A, ram0[TY]
+        add A, ram0[DYO]
+        ld ram0[TY], A
+        andi A, 0x8000
+        bra z=0, tri_end
+        ld A, ram0[TY]
+        subi 96
+        bra n=0, tri_end
+        .endm
+
 ; (AX, AY) and (BX, BY) exchanged when BY < AY
         .macro SORT AX, AY, BX, BY, L
         ld A, ram0[BY]
@@ -249,6 +267,48 @@ q_lit:
         addi A, 0x100
         ld A, (A)
         ld ram0[PW + 3], A
+; explosion offset of the quad (0 when the ship is whole): DXO = hi(2 hi(n . MAT x row) EXPL) (9.7),
+; DYO = hi(2 hi(2 hi(n . MAT y row) EXPL) 0x0100) (rows)
+        ldi A, 0x0000
+        ld ram0[DXO], A
+        ld ram0[DYO], A
+        ld A, ram0[EXPL]
+        andi A, 0xFFFF
+        bra z=1, q_tri
+        ldi r1, MAT
+        ld X, (r7|00)
+        ld Y, (r1+!)
+        ld A, P
+        ld X, (r7|01)
+        ld Y, (r1+!)
+        add A, P
+        ld X, (r7|10)
+        ld Y, (r1+!)
+        add A, P
+        ld X, A
+        ld A, ram0[EXPL]
+        ld Y, A
+        ld A, P
+        ld ram0[DXO], A
+        ld -, (r1+!)            ; OX skipped
+        ld X, (r7|00)
+        ld Y, (r1+!)
+        ld A, P
+        ld X, (r7|01)
+        ld Y, (r1+!)
+        add A, P
+        ld X, (r7|10)
+        ld Y, (r1+!)
+        add A, P
+        ld X, A
+        ld A, ram0[EXPL]
+        ld Y, A
+        ld A, P
+        ld X, A
+        ldi Y, 0x0100
+        ld A, P
+        ld ram0[DYO], A
+q_tri:
 ; triangles (a, b, c), (a, c, d)
         ld A, ram0[QA]
         ld ram0[TI0], A
@@ -308,6 +368,9 @@ tri:
         FETCH TI0, T0X, T0Y
         FETCH TI1, T1X, T1Y
         FETCH TI2, T2X, T2Y
+        MOVECLIP T0X, T0Y
+        MOVECLIP T1X, T1Y
+        MOVECLIP T2X, T2Y
         SORT T0X, T0Y, T1X, T1Y, ts_a
         SORT T1X, T1Y, T2X, T2Y, ts_b
         SORT T0X, T0Y, T1X, T1Y, ts_c

@@ -18,12 +18,12 @@ B         = gen
 T         = tools
 
 # scene frames checked by make check (all 512 with CHECK_FRAMES="$$(seq 0 511)")
-CHECK_FRAMES = $$(seq 0 636)
+CHECK_FRAMES = $$(seq 0 700)
 # emulator frames captured by make shots (60 a second)
 SHOT_FRAMES = 60 90 120 150 180 240 300 360 420 480 540 600
 SHOT_RUN    = 620
 
-TOOLS = $(B)/mkmodel $(B)/mkrom $(B)/tref $(B)/ssp16sim $(B)/lrshot
+TOOLS = $(B)/mkmodel $(B)/mkart $(B)/mkrom $(B)/tref $(B)/ssp16sim $(B)/lrshot
 
 all: $(B)/starship.bin $(TOOLS)
 
@@ -33,6 +33,11 @@ $(B)/mkmodel: $(T)/mkmodel.c $(T)/cli.c $(T)/cli.h
 $(B)/tref: $(T)/tref.c cart/scene.c cart/scene.h $(B)/ship.h $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -I$(B) -o $@ $(T)/tref.c cart/scene.c $(T)/cli.c
+$(B)/mkart: $(T)/mkart.c $(T)/cli.c $(T)/cli.h
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) -D_XOPEN_SOURCE=700 -o $@ $(T)/mkart.c $(T)/cli.c -lm
+$(B)/art.h: $(B)/mkart
+	$(B)/mkart $@
 $(B)/mkrom: $(T)/mkrom.c $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -o $@ $(T)/mkrom.c $(T)/cli.c
@@ -53,9 +58,12 @@ $(B)/iram.inc: $(B)/iram.raw $(B)/mkmodel
 $(B)/crt0.o: cart/crt0.s
 	@mkdir -p $(B)
 	$(M68K)gcc -m68000 -c -x assembler-with-cpp -DHDR_SERIAL='"MK-1229 "' -o $@ cart/crt0.s
-$(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h
+$(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h cart/game.h $(B)/art.h
 	@mkdir -p $(B)
-	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/main.c
+	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/main.c
+$(B)/game.o: cart/game.c cart/game.h cart/flight.h cart/scene.h $(B)/art.h
+	@mkdir -p $(B)
+	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/game.c
 $(B)/scene.o: cart/scene.c cart/scene.h $(B)/ship.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/scene.c
@@ -79,8 +87,8 @@ $(B)/flight.o: cart/flight.c cart/flight.h cart/scene.h
 $(B)/sound.o: cart/sound.c cart/sound.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/sound.c
-$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o cart/cart.ld
-	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o -lgcc
+$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o $(B)/game.o cart/cart.ld
+	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o $(B)/game.o -lgcc
 	$(M68K)objcopy -O binary $(B)/m68k.elf $@
 $(B)/cart.raw: $(B)/m68k.bin cart/demo.s cart/common.inc $(B)/addr.inc $(B)/model.inc $(B)/iram.inc
 	$(SSP16AS) asm -I $(B) -b $(B)/m68k.bin -l $(B)/demo.lst -o $@ cart/demo.s

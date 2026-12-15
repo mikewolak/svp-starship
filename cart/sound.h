@@ -11,7 +11,8 @@
 /* Z80 stopped with its bus requested and its reset (and the YM2612's) released; the FM patches set; PSG silent */
 void sound_init(void);
 
-/* one frame: star speed (depth units a frame, Q8), thrust (C held), fire (a pair of bolts left this frame) */
-void sound_frame(int32_t speed, int thrust, int fire);
+/* one frame: star speed (depth units a frame, Q8), thrust (C held), fire (a pair of bolts left this frame), an enemy
+ * fired, an enemy exploded, the ship exploded */
+void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_boom, int ship_boom);
 
 #endif

@@ -106,7 +106,7 @@ static void rows(uint16_t j, int16_t n, uint16_t *xl, uint16_t dl, uint16_t *xs,
     }
 }
 
-static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, const uint16_t *pw)
+static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, const uint16_t *pw, uint16_t dxo, uint16_t dyo)
 {
     uint16_t t[3][2], s[2], xl, dl, xs, ds;
     unsigned a, b, k;
@@ -114,6 +114,12 @@ static void tri(const uint16_t *r1m, uint16_t i0, uint16_t i1, uint16_t i2, cons
     t[0][0] = r1m[(i0 + 0x10u) & 0xFFu]; t[0][1] = r1m[(i0 + 0x40u) & 0xFFu];
     t[1][0] = r1m[(i1 + 0x10u) & 0xFFu]; t[1][1] = r1m[(i1 + 0x40u) & 0xFFu];
     t[2][0] = r1m[(i2 + 0x10u) & 0xFFu]; t[2][1] = r1m[(i2 + 0x40u) & 0xFFu];
+    for (k = 0; k < 3u; k++) {               /* moved by the explosion; outside the window: not drawn */
+        t[k][0] = (uint16_t)(t[k][0] + dxo);
+        if (t[k][0] & 0xC000u) return;
+        t[k][1] = (uint16_t)(t[k][1] + dyo);
+        if ((t[k][1] & 0x8000u) || (int16_t)(t[k][1] - 96u) >= 0) return;
+    }
     for (k = 0; k < 3u; k++) {
         a = ord[k][0]; b = ord[k][1];
         if ((int16_t)(t[b][1] - t[a][1]) < 0) { s[0] = t[a][0]; s[1] = t[a][1]; t[a][0] = t[b][0]; t[a][1] = t[b][1]; t[b][0] = s[0]; t[b][1] = s[1]; }
@@ -140,7 +146,7 @@ static unsigned render(unsigned k)
     for (j = 0; j < WIN_H; j++)
         for (i = 0; i < 32u; i++) dram[FB_STRIDE * j + bufoff_g + i] = 0;
     for (oi = 0; oi < SCENE_NPART; oi++) {
-        uint16_t stream = prog[(uint16_t)(mbx[14u + oi] + PIDX_BASE)], nv, nq;
+        uint16_t stream = prog[(uint16_t)(mbx[15u + oi] + PIDX_BASE)], nv, nq;
         nv = prog[stream++];
         for (i = 0; (int16_t)(nv - 1u - i) >= 0; i++) {
             uint16_t v[3], nx, ny;
@@ -154,7 +160,7 @@ static unsigned render(unsigned k)
         }
         nq = prog[stream++];
         for (i = 0; (int16_t)(nq - 1u - i) >= 0; i++) {
-            uint16_t n[3], q[4], pw[4], v, m;
+            uint16_t n[3], q[4], pw[4], v, m, dxo, dyo;
             int32_t d;
             n[0] = prog[stream++]; n[1] = prog[stream++]; n[2] = prog[stream++];
             for (j = 0; j < 4u; j++) q[j] = prog[stream++];
@@ -164,8 +170,13 @@ static unsigned render(unsigned k)
             d = sum3(n, mbx + 8);
             v = (uint16_t)(hmul(d < 0 ? 0 : hi(d), 400) + 24u + m);
             for (j = 0; j < 4u; j++) pw[j] = prog[(uint16_t)(v + QW_BASE + 0x100u * j)];
-            tri(r1m, q[0], q[1], q[2], pw);
-            tri(r1m, q[0], q[2], q[3], pw);
+            dxo = dyo = 0;
+            if (mbx[14]) {                   /* explosion offsets: as cart/iram.s */
+                dxo = hmul(hi(sum3(n, mbx)), mbx[14]);
+                dyo = hmul(hmul(hi(sum3(n, mbx + 4)), mbx[14]), 0x100);
+            }
+            tri(r1m, q[0], q[1], q[2], pw, dxo, dyo);
+            tri(r1m, q[0], q[2], q[3], pw, dxo, dyo);
         }
     }
     return writes;
@@ -244,8 +255,9 @@ int main(int argc, char **argv)
     if (frame >= 0) {
         int16_t mb[MBOX_WORDS];
         struct attitude at;
-        scene_test((unsigned)frame, &at);
-        scene_frame(&at, mb);
+        int16_t expl;
+        scene_test((unsigned)frame, &at, &expl);
+        scene_frame(&at, expl, mb);
         for (i = 0; i < MBOX_WORDS; i++) dram[MBOX_BASE + i] = (uint16_t)mb[i];
         if (!quiet) printf("frame %ld: view written\n", frame);
     }

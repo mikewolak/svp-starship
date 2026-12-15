@@ -13,12 +13,13 @@
  * host alike; sin and cos of the attitude angles are the series s = t - t^3 / 6, c = 1 - t^2 / 2 + t^4 / 24 in Q14,
  * with 1 / 6 and 1 / 24 as the Q14 factors 2731 and 683.
  * Mailbox words 8..10: the light direction in model space, Lm = LE0 r0 + LE1 r1 + LE2 r2 (LE fixed in eye space, from
- * the upper left front); 11..13: r2, the direction toward the viewer in model space; 14..: the parts in their table
- * order (tools/mkmodel.c), the painter's order for this view.
+ * the upper left front); 11..13: r2, the direction toward the viewer in model space; 14: the explosion distance; 15..:
+ * the parts in their table order (tools/mkmodel.c), the painter's order for this view.
  * Test attitudes (tools/tref.c, make check): t < 512 the scripted flight roll = 0.40 sin(2 pi t / 512), yaw =
  * 0.12 cos(4 pi t / 512), pitch = 0.08 sin(6 pi t / 512); t = 512 + 25 i + 5 j + k the grid point (roll, yaw, pitch) =
  * (g_i ROLL_MAX, g_j YAW_MAX, g_k PITCH_MAX), g = -1, -1/2, 0, 1/2, 1.  Every attitude within the limits lies inside
- * the box of the grid; the window bounds are checked on all of them.
+ * the box of the grid; the window bounds are checked on all of them.  t = 637 + i (i = 0..63): the scripted attitude
+ * 8 i with the explosion distance 512 (i + 1).
  */
 
 #include "scene.h"
@@ -42,7 +43,8 @@ const uint16_t scene_cram[64] = {
     RGB(2, 0, 0), RGB(3, 1, 0), RGB(4, 1, 0), RGB(5, 2, 0), RGB(6, 2, 0), RGB(7, 3, 0), RGB(7, 4, 1),
     0, RGB(3, 3, 3), RGB(5, 5, 5), RGB(7, 7, 7), RGB(7, 7, 2), RGB(7, 4, 0), RGB(6, 1, 0), RGB(7, 7, 5),
     RGB(7, 0, 1), RGB(7, 3, 5), RGB(7, 7, 7), 0, 0, 0, 0, 0,
-    0, RGB(7, 7, 7), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    0, RGB(7, 7, 7), RGB(2, 1, 3), RGB(3, 2, 4), RGB(4, 2, 5), RGB(5, 3, 6), RGB(6, 4, 7), RGB(7, 6, 7),
+    RGB(7, 1, 1), RGB(7, 4, 1), RGB(0, 3, 0), RGB(1, 7, 1), RGB(6, 7, 6), RGB(1, 6, 1), RGB(1, 1, 2), RGB(6, 6, 6) };
 
 const int16_t scene_sin[256] = {
     0, 402, 804, 1205, 1606, 2006, 2404, 2801, 3196, 3590, 3981, 4370,
@@ -86,7 +88,7 @@ static void sincos(int32_t t, int32_t *s, int32_t *c)
     *c = 16384 - t2 / 2 + qm(qm(t2, t2), 683);
 }
 
-void scene_frame(const struct attitude *at, int16_t mb[MBOX_WORDS])
+void scene_frame(const struct attitude *at, int16_t expl, int16_t mb[MBOX_WORDS])
 {
     int32_t sr, cr, sy, cy, sp, cp, t2[2], a[3][3], r[3][3];
     unsigned i, k;
@@ -110,11 +112,18 @@ void scene_frame(const struct attitude *at, int16_t mb[MBOX_WORDS])
     }
     mb[3] = OX * 128;
     mb[7] = OY * 128;
-    for (i = 0; i < SCENE_NPART; i++) mb[14u + i] = (int16_t)i;
+    mb[14] = expl;
+    for (i = 0; i < SCENE_NPART; i++) mb[15u + i] = (int16_t)i;
 }
 
-void scene_test(unsigned t, struct attitude *a)
+void scene_test(unsigned t, struct attitude *a, int16_t *expl)
 {
+    *expl = 0;
+    if (t >= NSCRIPT + NGRID) {                /* explosion: scripted attitude 8 i, distance 512 (i + 1) */
+        t -= NSCRIPT + NGRID;
+        *expl = (int16_t)(512u * (t + 1u));
+        t *= 8u;
+    }
     if (t < NSCRIPT) {
         uint16_t ph = (uint16_t)(t << 7);
         a->roll = (int16_t)qm(ROLL_MAX, scene_fsin(ph));

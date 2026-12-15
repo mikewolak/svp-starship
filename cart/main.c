@@ -12,8 +12,9 @@
  * Display: H40 (320 x 224), backdrop black.  Plane A (64 x 32 cells) holds the ship's window, 128 x 96 pixels in
  * cells 0..15 x 0..11, high priority, palette line 1; elsewhere the blank pattern.  The plane is scrolled so that the
  * window's top left is at the flight position.  Plane B shows the blank pattern everywhere.
- * Sprites (80, linked in order): 0..7 "FPS dd.d", 8..16 "SSP ddd L", 17..18 the engine flames (high priority, over
- * the ship; 1 x 2 cells and longer from hyperspace level 2), 19..26 the laser bolts, 27..70 the stars (cart/stars.c);
+ * Sprites (80, linked in order): 0..7 "FPS dd.d", 8..11 the life bar, 12..13 the engine flames (high priority, over
+ * the ship; 1 x 2 cells and longer from hyperspace level 2), 14..21 the laser bolts, 22..24 the enemies, 25..30 their
+ * shots, 31..38 the shards of exploded enemies (cart/game.c), 39..74 the stars (cart/stars.c);
  * bolts and stars low priority, under the ship.
  * Bolts fly toward a vanishing point 1.6 model radii ahead of the ship's nose at the time they are fired: a bolt at
  * distance factor s (cart/flight.c) is drawn at vp + (start - vp) s / 256,
@@ -58,6 +59,8 @@
 #include "stars.h"
 #include "flight.h"
 #include "sound.h"
+#include "game.h"
+#include "art.h"
 
 #define VDP_DATA   (*(volatile uint16_t *)0xC00000)
 #define VDP_CTRL   (*(volatile uint16_t *)0xC00004)
@@ -86,16 +89,21 @@
 #define NBAND 3u
 #define NSPR 80u
 #define FPS_SPR 0u
-#define SSP_SPR 8u
-#define FLAME_SPR 17u
-#define BOLT_SPR 19u
-#define STAR_SPR 27u
+#define LIFE_SPR 8u
+#define FLAME_SPR 12u
+#define BOLT_SPR 14u
+#define ENEMY_SPR 22u
+#define ESHOT_SPR 25u
+#define SHARD_SPR 31u
+#define STAR_SPR 39u
 #define MIN_PERIOD 1u
 #define MAX_PERIOD 2u
 #define WARM_FRAMES 120u                    /* frames without pacing decisions at the start */
 #define RETRY_VBLANKS 300u                  /* 5 s at 60 Hz without a late answer: period halved */
 #define TXT_ATTR  0xE000u                   /* priority, palette line 3 */
 #define FLAME_ATTR 0xC000u                  /* priority, palette line 2 */
+#define HIT_WHITE  0x0EEEu                 /* the ship's colours during a hit flash */
+#define BAR_RED    0x022Eu                 /* life bar fill at 4 or less: RGB(7, 1, 1) */
 
 static volatile uint32_t dma_cmd;           /* the DMA-starting command word is written from RAM */
 volatile uint32_t vbl_total;               /* vertical blanks, counted by the V-interrupt (crt0.s vint) */
@@ -105,10 +113,12 @@ volatile uint16_t period, misses;           /* vertical blanks a frame; frames t
 volatile uint16_t ssp_lines_shown, ssp_lines_max;   /* worst command-to-answer time of the last second, in lines */
 volatile uint16_t dma_late, dma_vc;         /* copies that ended after the vertical blank; V counter after the last */
 volatile uint16_t ready_vc;                 /* V counter when the main loop last began to wait for the blank window */
+volatile uint16_t ready_max;                /* the largest of them below 0xE0 since the start */
 static uint16_t sat[4u * NSPR];             /* sprite table image */
 static uint16_t tint[3];                    /* star colours (palette line 2, entries 1..3) for the next copy */
 static unsigned tint_level = 99u;           /* hyperspace level of tint; tint_dirty: not yet written */
 static int tint_dirty;
+static int16_t expl;                        /* explosion distance of the ship, Q15 of its radius (0: whole) */
 
 enum { G_DOT = 10, G_F, G_P, G_S, G_SP, G_L, NGLYPH };
 static const uint8_t font5x7[NGLYPH][7] = {
@@ -183,17 +193,7 @@ static void fps_text(unsigned fps10)                /* "FPS dd.d", right-aligned
     fps_shown = (uint16_t)fps10;
 }
 
-static void ssp_text(unsigned lines)                /* "SSP ddd L" */
-{
-    uint8_t g[9];
-    if (lines > 999u) lines = 999u;
-    g[0] = G_S; g[1] = G_S; g[2] = G_P; g[3] = G_SP;
-    g[4] = lines >= 100u ? (uint8_t)(lines / 100u) : G_SP;
-    g[5] = lines >= 10u ? (uint8_t)(lines / 10u % 10u) : G_SP;
-    g[6] = (uint8_t)(lines % 10u); g[7] = G_SP; g[8] = G_L;
-    text_sprites(SSP_SPR, 9u, 8u, 4u, g);
-    ssp_lines_shown = (uint16_t)lines;
-}
+static void ssp_text(unsigned lines) { ssp_lines_shown = (uint16_t)(lines > 999u ? 999u : lines); }
 
 static void dma_regs(uint32_t words, uint32_t s)
 {
@@ -303,8 +303,8 @@ static void star_tint(unsigned h)
 }
 
 /* sprites of frame n: flames and bolts from the view mb with the window at (left, top) */
-static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned n, unsigned h,
-                         struct flight *fl, struct bolt *bolt, int fire, int *fired)
+static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned n, unsigned h, int whole,
+                         struct flight *fl, struct bolt *bolt, int fire, int *fired, int16_t bpos[NBOLT][2])
 {
     int16_t pt[4][2], gun[2][2], vp[2];
     unsigned i;
@@ -316,6 +316,7 @@ static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned 
         s[1] = (uint16_t)((s[1] & 0x7Fu) | (h >= 2u ? 0x0100u : 0u));
         s[2] = (uint16_t)(FLAME_ATTR | (h >= 2u ? LFLAME_PAT + 2u * v : FLAME_PAT + v));
         s[3] = (uint16_t)(128 + left + pt[i][0] - 4);
+        if (!whole) s[0] = 0;                  /* no flames from an exploding ship */
         gun[i][0] = (int16_t)(left + pt[2u + i][0]);
         gun[i][1] = (int16_t)(top + pt[2u + i][1]);
     }
@@ -326,9 +327,11 @@ static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned 
         uint16_t *s = sat + 4u * (BOLT_SPR + i);
         int16_t bs = bolt[i].s;
         if (!bs) { s[0] = 0; continue; }
-        s[0] = (uint16_t)(128 + bolt[i].vy + (((int32_t)(bolt[i].y0 - bolt[i].vy) * bs) >> 8) - 3);
+        bpos[i][0] = (int16_t)(bolt[i].vx + (((int32_t)(bolt[i].x0 - bolt[i].vx) * bs) >> 8));
+        bpos[i][1] = (int16_t)(bolt[i].vy + (((int32_t)(bolt[i].y0 - bolt[i].vy) * bs) >> 8));
+        s[0] = (uint16_t)(128 + bpos[i][1] - 3);
         s[2] = (uint16_t)(0x4000u | (BOLT_PAT + (bs > 180 ? 0u : bs > 110 ? 1u : 2u)));
-        s[3] = (uint16_t)(128 + bolt[i].vx + (((int32_t)(bolt[i].x0 - bolt[i].vx) * bs) >> 8) - 3);
+        s[3] = (uint16_t)(128 + bpos[i][0] - 3);
     }
 }
 
@@ -344,8 +347,12 @@ int main(void)
     static int16_t mb[MBOX_WORDS];
     static struct flight fl;
     static struct bolt bolt[NBOLT];
+    static int16_t bpos[NBOLT][2];
+    static struct game gm;
+    struct game_events ev;
     unsigned i, r, frames = 0, rate, fps_val = 0, warm = 0, clean = 0, late, after_late = 0, n = 0, pad = 0, h;
-    int16_t left, top, scr_left, scr_top, turn, roll_prev = 0, g;
+    int16_t left, top, scr_left, scr_top, turn, roll_prev = 0, g, swx, swy;
+    unsigned pal_state = 0, pal_now = 0;
     int fired;
     uint32_t vbl_base;
     uint16_t k;
@@ -360,6 +367,9 @@ int main(void)
     for (i = 0; i < 15u; i++)
         for (r = 0; r < 8u; r++) { VDP_DATA = (uint16_t)(small_pat[i][r] >> 16); VDP_DATA = (uint16_t)small_pat[i][r]; }
     font_init();
+    vram_addr(ART_PAT * 32u);
+    for (i = 0; i < ART_TILES; i++)
+        for (r = 0; r < 8u; r++) { VDP_DATA = (uint16_t)(art_tiles[i][r] >> 16); VDP_DATA = (uint16_t)art_tiles[i][r]; }
     stars_init();
     for (i = 0; i < NSPR; i++) { sat[4u * i + 1u] = (uint16_t)(i + 1u < NSPR ? i + 1u : 0u); sat[4u * i + 3u] = 1u; }
     fps_text(0);
@@ -371,21 +381,22 @@ int main(void)
     PAD1_CTRL = 0x40;                        /* TH an output */
     sound_init();
     flight_init(&fl);
+    game_init(&gm);
 
     /* the first frame, synchronously; then frames 3, 4, ... in the loop */
     period = MIN_PERIOD;
     k = 2;
-    scene_frame(&fl.a, mb);
+    scene_frame(&fl.a, expl, mb);
     mailbox(mb);
     svp_command(k);
     svp_wait();
     left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
     stars_step(0u, fl.speed, 0, 0, 0, sat, STAR_SPR, poll_svp);
-    ship_sprites(mb, left, top, n++, 0u, &fl, bolt, 0, &fired);
+    ship_sprites(mb, left, top, n++, 0u, 1, &fl, bolt, 0, &fired, bpos);
     star_tint(0u);
     scr_left = left; scr_top = top;
     flight_step(&fl, 0u);
-    scene_frame(&fl.a, mb);                  /* frame 3 */
+    scene_frame(&fl.a, expl, mb);                  /* frame 3 */
     left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
     vdp_reg(1, REG1_ON);
     ints_on();
@@ -395,7 +406,10 @@ int main(void)
         uint16_t kn = (uint16_t)(k == 0xFFFFu ? 2u : k + 1u);
         uint32_t lines, vb_cmd = 0;
         for (w = 0; w < p; w++) {
-            if (w == 0u) ready_vc = VCOUNT;
+            if (w == 0u) {
+                ready_vc = VCOUNT;
+                if (ready_vc < 0xE0u && ready_vc > ready_max) ready_max = ready_vc;
+            }
             blank_flag = 0; dma_armed = 1;
             while (!blank_flag) ;           /* display off after line 215 (crt0.s hint) */
             ints_off();
@@ -411,6 +425,13 @@ int main(void)
                 VDP_DATA = 0;
                 VDP_CTRL32 = 0x40000010u;    /* VSRAM 0: plane A */
                 VDP_DATA = (uint16_t)(-scr_top & 0x3FF);
+                if (pal_now != pal_state) {    /* hit flash of the ship, colour of the life bar */
+                    pal_now = pal_state;
+                    cram_addr(2u * 17u);
+                    for (i = 1; i < 16u; i++) VDP_DATA = (pal_now & 1u) ? HIT_WHITE : scene_cram[16u + i];
+                    cram_addr(2u * 61u);
+                    VDP_DATA = (pal_now & 2u) ? BAR_RED : scene_cram[61];
+                }
                 if (tint_dirty) {
                     cram_addr(2u * 33u);     /* palette line 2, entries 1..3 */
                     VDP_DATA = tint[0]; VDP_DATA = tint[1]; VDP_DATA = tint[2];
@@ -434,18 +455,23 @@ int main(void)
         g = (int16_t)(8 - (3 * (int16_t)h) / 4);   /* view coupling, eighths: 8 at cruise, 2 in full hyperspace */
         turn = (int16_t)(64 * (int16_t)p + (fl.a.roll - roll_prev) / 2 * g / 8);   /* 1/256 radian a frame, the bank */
         roll_prev = fl.a.roll;
-        stars_step(p, fl.speed, turn, (int16_t)(-fl.vx * 3 / 2 * g / 8 * (int32_t)p),
-                   (int16_t)(-fl.vy * 3 / 2 * g / 8 * (int32_t)p), sat, STAR_SPR, poll_svp);
+        swx = (int16_t)(-fl.vx * 3 / 2 * g / 8 * (int32_t)p);
+        swy = (int16_t)(-fl.vy * 3 / 2 * g / 8 * (int32_t)p);
+        stars_step(p, fl.speed, turn, swx, swy, sat, STAR_SPR, poll_svp);
         poll_svp();
-        pad = pad_read();
-        ship_sprites(mb, left, top, n++, h, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired);
+        pad = gm.dead ? 0u : pad_read();      /* no control of an exploding ship */
+        ship_sprites(mb, left, top, n++, h, !gm.dead, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired, bpos);
+        game_step(&gm, fl.speed, bolt, bpos, (int16_t)(left + WIN_W / 2), (int16_t)(top + WIN_H / 2), swx, swy, sat,
+                  ENEMY_SPR, ESHOT_SPR, SHARD_SPR, LIFE_SPR, &ev);
+        pal_state = ((gm.hit_flash & 2) ? 1u : 0u) | (gm.life <= 4 ? 2u : 0u);
+        expl = gm.expl;
         star_tint(h);
         scr_left = left; scr_top = top;
-        sound_frame(fl.speed, (pad & PAD_C) != 0u, fired);
+        sound_frame(fl.speed, (pad & PAD_C) != 0u, fired, ev.enemy_fire, ev.enemy_boom, ev.ship_boom);
         poll_svp();
         /* the flight to the frame after kn */
         for (i = 0; i < p; i++) flight_step(&fl, pad);
-        scene_frame(&fl.a, mb);
+        scene_frame(&fl.a, expl, mb);
         left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
         while (!answered) poll_svp();
         lines = t_ans - t_cmd;

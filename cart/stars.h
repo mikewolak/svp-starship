@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define STARS          44          /* sprites 27..70 of the 80 in H40 */
+#define STARS          36          /* sprites 39..74 of the 80 in H40 */
 #define STAR_PAT       385u        /* far, middle, near dots at 385..387 */
 #define STREAK_PAT     432u        /* streaks: 16 short (2 x 2 cells) from 432, 16 long (4 x 4) from 496, to 751 */
 
