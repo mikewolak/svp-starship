@@ -124,15 +124,24 @@ exc_show:
         move.w  #0x000E, 0xC00000
 1:      bra.s   1b
 
-| DMA start from work RAM: void dma_go(uint32_t cmd) writes the command (the second word starts the DMA) to the VDP
-| control port.  It runs from RAM (section .data, copied there by _start): while the VDP takes the bus for a DMA whose
-| source is on the cartridge, the 68000's prefetch then reads RAM, not the cartridge.  Run from the cartridge, the
-| prefetch at the hand-back has been read wrong (a frame word in its place: an illegal instruction in mid-instruction).
+| DMA start: void dma_go(uint32_t cmd) writes the command to the VDP control port; its second word starts the DMA.
+| After a DMA whose source is the cartridge, the cartridge keeps driving the data bus with the DMA's last word until it
+| sees the 68000's next bus cycle (umdkv2-svp svp_cart.v: the data held between DMA reads); a 68000 read in that cycle
+| can latch that word (on the cart: an instruction fetched wrong, then an illegal-instruction exception).  So the first
+| cycle after the DMA is a write: MOVE.L Dn,(An) runs its prefetch between its two word writes (the second starts the
+| DMA), and the MOVE.W Dn,(An) after it begins with its write, here to the dummy word dma_sink; the 68000 drives the bus
+| then and the cartridge lets it go.  The routine runs from work RAM (section .data, copied there by _start).
         .section .data.ramcode, "awx"
         .even
         .globl  dma_go
 dma_go:
-        move.l  4(%sp), 0xC00004
-        nop
+        move.l  4(%sp), %d0
+        movea.l #0xC00004, %a0
+        movea.l #dma_sink, %a1
+        move.l  %d0, (%a0)              | nW np nw: the DMA starts at the last write
+        move.w  %d0, (%a1)              | nw np: the first bus cycle after the DMA, a write
         nop
         rts
+        .globl  dma_sink
+dma_sink:
+        .word   0
