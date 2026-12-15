@@ -12,7 +12,7 @@
 void sound_init(void);
 
 /* one frame: star speed (depth units a frame, Q8), thrust (C held), fire (a pair of bolts left this frame), an enemy
- * fired, an enemy exploded, the ship exploded */
-void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_boom, int ship_boom);
+ * fired, an enemy exploded, the ship exploded, the boss fired */
+void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_boom, int ship_boom, int boss_fire);
 
 #endif

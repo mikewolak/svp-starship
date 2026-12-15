@@ -69,7 +69,7 @@ trap_loop:
 | then, in that line's horizontal blank (VDP status bit 2, HBLANK), switches the display off (register 1 = 0x34,
 | V-interrupt kept) and sets blank_flag; the lines after it are then blank for the 68000's DMA.  Past LAST_LINE, or
 | not armed: nothing.
-#define LAST_LINE 215
+#define LAST_LINE 207
         .globl  hint, vint
 hint:
         move.l  %d0, -(%sp)

@@ -66,6 +66,7 @@ const int16_t *const stars_fx = fx, *const stars_fy = fy;
 static int16_t kx[17], ky[17];                /* sweep factors of the depth bands z >> 6 */
 static int16_t streak_tab[2][48];             /* per class: head x [16], head y [16], sprite word [16] */
 static struct star_ctx ctx;
+unsigned stars_shown = STARS;                /* stars moved and drawn (the first ones), at most STARS */
 static uint32_t rnd = 0x2545F491u;
 static uint16_t phase;
 
@@ -194,7 +195,7 @@ void stars_loop(struct star *p, uint16_t *s, unsigned n, const struct star_ctx *
 void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t sweep_x, int16_t sweep_y, uint16_t *sat,
                 unsigned first, void (*poll)(void))
 {
-    unsigned i, h = STARS / 2u;
+    unsigned i, h = stars_shown / 2u;
     phase = (uint16_t)(phase + (int16_t)(((int32_t)turn * 163) >> 8));
     ctx.dz = (int16_t)((speed * (int32_t)frames) >> 8);
     ctx.tz_add = (int16_t)((speed * TRAIL) >> 8);
@@ -206,7 +207,8 @@ void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t sweep_x, i
     }
     stars_loop(st, sat + 4u * first, h, &ctx);
     poll();
-    stars_loop(st + h, sat + 4u * (first + h), STARS - h, &ctx);
+    stars_loop(st + h, sat + 4u * (first + h), stars_shown - h, &ctx);
+    for (i = stars_shown; i < STARS; i++) sat[4u * (first + i)] = 0;   /* the rest hidden */
     for (i = 0; i < STARS; i++)
         if (st[i].z == REBORN) star_new(i, STAR_FAR);
 }

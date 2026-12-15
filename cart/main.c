@@ -67,6 +67,7 @@
 #include "sound.h"
 #include "game.h"
 #include "art.h"
+#include "boss_poses.h"
 
 #define VDP_DATA   (*(volatile uint16_t *)0xC00000)
 #define VDP_CTRL   (*(volatile uint16_t *)0xC00004)
@@ -74,6 +75,7 @@
 #define SVP_XST    (*(volatile uint16_t *)0xA15000)
 #define SVP_STAT   (*(volatile uint16_t *)0xA15004)
 #define SVP_MBOX   ((volatile uint16_t *)0x30E000)
+#define SVP_BMBOX  ((volatile uint16_t *)0x30E080)   /* the boss's mailbox, DRAM word 0x7040 */
 #define SVP_CELL1  0x390000u
 #define DBG        ((volatile uint16_t *)0x30E200)   /* record for a freeze: see the header */
 #define VCOUNT     (*(volatile uint8_t *)0xC00008)
@@ -97,12 +99,17 @@
 #define NSPR 80u
 #define FPS_SPR 0u
 #define LIFE_SPR 8u
-#define FLAME_SPR 12u
-#define BOLT_SPR 14u
-#define ENEMY_SPR 22u
-#define ESHOT_SPR 25u
-#define SHARD_SPR 31u
-#define STAR_SPR 39u
+#define BBAR_SPR 12u
+#define FLAME_SPR 16u
+#define BOLT_SPR 18u
+#define ENEMY_SPR 26u
+#define ESHOT_SPR 29u
+#define SHARD_SPR 35u
+#define STAR_SPR 43u
+#define NTB_BOSS0 0xA000u                   /* plane B name tables of the boss's two pattern sets */
+#define NTB_BOSS1 0xB000u
+#define BOSS_SET0 960u                      /* the boss's pattern sets, 128 patterns each (0x7800, 0x8800) */
+#define BOSS_SET1 1088u
 #define MIN_PERIOD 1u
 #define MAX_PERIOD 2u
 #define WARM_FRAMES 120u                    /* frames without pacing decisions at the start */
@@ -121,6 +128,8 @@ volatile uint16_t ssp_lines_shown, ssp_lines_max;   /* worst command-to-answer t
 volatile uint16_t dma_late, dma_vc;         /* copies that ended after the vertical blank; V counter after the last */
 volatile uint16_t ready_vc;                 /* V counter when the main loop last began to wait for the blank window */
 volatile uint16_t ready_max;                /* the largest of them below 0xE0 since the start */
+volatile uint16_t dma_vs, dma_vs_max;       /* V counter at the start of the copy; the largest below 0xE0 */
+volatile uint16_t work_vc, work_max;        /* V counter when the frame's work is done, before the wait for the SSP; largest */
 static uint16_t sat[4u * NSPR];             /* sprite table image */
 static uint16_t tint[3];                    /* star colours (palette line 2, entries 1..3) for the next copy */
 static unsigned tint_level = 99u;           /* hyperspace level of tint; tint_dirty: not yet written */
@@ -272,6 +281,41 @@ static void mailbox(const int16_t *mb)
     for (i = 0; i < MBOX_WORDS; i++) SVP_MBOX[i] = (uint16_t)mb[i];
 }
 
+static void boss_mailbox(const int16_t *mb)
+{
+    unsigned i;
+    for (i = 0; i < MBOX_WORDS; i++) SVP_BMBOX[i] = (uint16_t)mb[i];
+}
+
+/* plane B name table of the boss: its window (cells 0..15 x 0..7) shows the pattern set at base, high priority,
+ * palette line 0, column-major in 4-pattern columns as the cell-arranged view delivers it; elsewhere blank */
+static void boss_table(uint32_t nt, unsigned base)
+{
+    unsigned row, col;
+    vram_addr(nt);
+    for (row = 0; row < 32u; row++)
+        for (col = 0; col < 64u; col++)
+            VDP_DATA = (uint16_t)(row < 8u && col < 16u ? 0x8000u | (base + (row >> 2) * 64u + col * 4u + (row & 3u))
+                                                       : BLANK_PAT);
+}
+
+/* the boss's colours (palette line 0, entries 1..15): hull and core of scene_cram, the core brightened by pulse
+ * (0..3) on red and green, or all near white in a hit flash */
+static void boss_colours(unsigned pulse, int flash)
+{
+    unsigned e;
+    cram_addr(2u);
+    for (e = 1; e < 16u; e++) {
+        uint16_t c = scene_cram[e];
+        if (flash) c = 0x0CEE;
+        else if (e >= 9u) {
+            unsigned r = ((c >> 1) & 7u) + pulse, g = ((c >> 5) & 7u) + pulse / 2u, bl = (c >> 9) & 7u;
+            c = (uint16_t)((bl << 9) | ((g > 7u ? 7u : g) << 5) | ((r > 7u ? 7u : r) << 1));
+        }
+        VDP_DATA = c;
+    }
+}
+
 /* pad 1, 3 buttons: TH = 1 gives C B Right Left Down Up, TH = 0 gives Start A (bits 5, 4), active low */
 static unsigned pad_read(void)
 {
@@ -334,7 +378,7 @@ static void ship_sprites(const int16_t *mb, int16_t left, int16_t top, unsigned 
         bpos[i][0] = (int16_t)(bolt[i].vx + (((int32_t)(bolt[i].x0 - bolt[i].vx) * bs) >> 8));
         bpos[i][1] = (int16_t)(bolt[i].vy + (((int32_t)(bolt[i].y0 - bolt[i].vy) * bs) >> 8));
         s[0] = (uint16_t)(128 + bpos[i][1] - 3);
-        s[2] = (uint16_t)(0x4000u | (BOLT_PAT + (bs > 180 ? 0u : bs > 110 ? 1u : 2u)));
+        s[2] = (uint16_t)(0xC000u | (BOLT_PAT + (bs > 180 ? 0u : bs > 110 ? 1u : 2u)));
         s[3] = (uint16_t)(128 + bpos[i][0] - 3);
     }
 }
@@ -347,12 +391,15 @@ static void ints_on(void)  { __asm__ volatile ("move.w #0x2000, %%sr" ::: "memor
 int main(void)
 {
     static const uint8_t regs[] = { 0x14, 0x34, NTA0 >> 10, 0x00, NTB >> 13, SAT >> 9, 0x00, 0x00, 0x00, 0x00,
-                                    212, 0x00, 0x81, HSCROLL >> 10, 0x00, 0x02, 0x01, 0x00, 0x00 };
+                                    204, 0x00, 0x81, HSCROLL >> 10, 0x00, 0x02, 0x01, 0x00, 0x00 };
     static int16_t mb[MBOX_WORDS];
     static struct flight fl;
     static struct bolt bolt[NBOLT];
     static int16_t bpos[NBOLT][2];
     static struct game gm;
+    static int16_t bmb[MBOX_WORDS];
+    unsigned vis_k = 0, vis_kn = 0, ph_k = 0, ph_kn = 0, bw = 0, bpal = 0, bpal_now = 99u;
+    int16_t bx_k = 0, by_k = 0, bx_kn = 0, by_kn = 0, bhs = 0, bvs = 0;
     struct game_events ev;
     unsigned i, r, frames = 0, rate, fps_val = 0, warm = 0, clean = 0, late, after_late = 0, n = 0, pad = 0, h;
     int16_t left, top, scr_left, scr_top, turn, roll_prev = 0, g, swx, swy;
@@ -383,6 +430,8 @@ int main(void)
     name_table(NTA0, 0);
     name_table(NTA1, SET_BYTES >> 5);
     name_table(NTB, -1);
+    boss_table(NTB_BOSS0, BOSS_SET0);
+    boss_table(NTB_BOSS1, BOSS_SET1);
     rate = (VDP_CTRL & 1u) ? 50u : 60u;
     PAD1_CTRL = 0x40;                        /* TH an output */
     sound_init();
@@ -424,18 +473,34 @@ int main(void)
             ints_off();
             dma_armed = 0;
             if (w == 0u) {
+                dma_vs = VCOUNT;
+                if (dma_vs < 0xE0u && dma_vs > dma_vs_max) dma_vs_max = dma_vs;
                 dma_ram_to_vram(sat, SAT, sizeof sat);
                 DBG[2] = 3;
                 for (band = 0; band < NBAND; band++)
                     dma_svp_to_vram(SVP_CELL1 + band * 0x2000u + 2u * b * BAND_BYTES,
                                     b * SET_BYTES + band * BAND_BYTES, BAND_BYTES);
+                if (vis_k) {                 /* a quarter of the boss a frame (band ph >> 1, columns 8 (ph & 1) on): 1 KB */
+                    uint32_t qo = (ph_k >> 1) * 0x2000u + (ph_k & 1u) * (BAND_BYTES / 2u);
+                    dma_svp_to_vram(SVP_CELL1 + qo + (2u * b + 1u) * BAND_BYTES,
+                                    (bw ? BOSS_SET1 : BOSS_SET0) * 32u + (ph_k >> 1) * BAND_BYTES + (ph_k & 1u) * (BAND_BYTES / 2u),
+                                    BAND_BYTES / 2u);
+                    if (ph_k == 3u) {        /* the four quarters in: shown */
+                        vdp_reg(4, (bw ? NTB_BOSS1 : NTB_BOSS0) >> 13);
+                        bw ^= 1u;
+                    }
+                    bhs = bx_k; bvs = (int16_t)-by_k;
+                } else
+                    vdp_reg(4, NTB >> 13);
                 DBG[2] = 4;
                 vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
                 vram_addr(HSCROLL);
                 VDP_DATA = (uint16_t)scr_left;
-                VDP_DATA = 0;
-                VDP_CTRL32 = 0x40000010u;    /* VSRAM 0: plane A */
+                VDP_DATA = (uint16_t)bhs;    /* plane B: the boss */
+                VDP_CTRL32 = 0x40000010u;    /* VSRAM 0, 1: planes A, B */
                 VDP_DATA = (uint16_t)(-scr_top & 0x3FF);
+                VDP_DATA = (uint16_t)(bvs & 0x3FF);
+                if (bpal != bpal_now) { bpal_now = bpal; boss_colours(bpal >> 1, (int)(bpal & 1u)); }
                 DBG[2] = 5;
                 if (pal_now != pal_state) {    /* hit flash of the ship, colour of the life bar */
                     pal_now = pal_state;
@@ -462,6 +527,7 @@ int main(void)
             ints_on();
             if (w == 0u) {
                 mailbox(mb);                 /* frame kn: rendered while frame k is shown */
+                if (vis_kn) boss_mailbox(bmb);
                 answered = 0;
                 svp_command(kn);
                 t_cmd = now_lines();
@@ -477,31 +543,47 @@ int main(void)
         roll_prev = fl.a.roll;
         swx = (int16_t)(-fl.vx * 3 / 2 * g / 8 * (int32_t)p);
         swy = (int16_t)(-fl.vy * 3 / 2 * g / 8 * (int32_t)p);
+        stars_shown = gm.boss_state ? 12u : STARS;   /* fewer stars while the boss is drawn (68000 time) */
         stars_step(p, fl.speed, turn, swx, swy, sat, STAR_SPR, poll_svp);
         poll_svp();
         pad = gm.dead ? 0u : pad_read();      /* no control of an exploding ship */
         ship_sprites(mb, left, top, n++, h, !gm.dead, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired, bpos);
         DBG[2] = 10; DBG[10] = (uint16_t)gm.dead;
-        game_step(&gm, fl.speed, bolt, bpos, (int16_t)(left + WIN_W / 2), (int16_t)(top + WIN_H / 2), swx, swy, sat,
-                  ENEMY_SPR, ESHOT_SPR, SHARD_SPR, LIFE_SPR, &ev);
+        game_step(&gm, fl.speed, bolt, bpos, (int16_t)(left + WIN_W / 2), (int16_t)(top + WIN_H / 2), swx, swy, bmb,
+                  sat, ENEMY_SPR, ESHOT_SPR, SHARD_SPR, LIFE_SPR, BBAR_SPR, &ev);
+        bpal = (gm.boss_flash ? 1u : 0u) | ((unsigned)(gm.boss_t >> 3) & 3u) << 1;   /* the core pulses */
         pal_state = ((gm.hit_flash & 2) ? 1u : 0u) | (gm.life <= 4 ? 2u : 0u) |
                     (gm.wire ? 4u | ((unsigned)(gm.wire >> 1) & 3u) << 3 : 0u);   /* the wire glows */
         star_tint(h);
         scr_left = left; scr_top = top;
         DBG[2] = 11;
-        sound_frame(fl.speed, (pad & PAD_C) != 0u, fired, ev.enemy_fire, ev.enemy_boom, ev.ship_boom);
+        sound_frame(fl.speed, (pad & PAD_C) != 0u, fired, ev.enemy_fire, ev.enemy_boom, ev.ship_boom, ev.boss_fire);
         poll_svp();
         /* the flight to the frame after kn */
         for (i = 0; i < p; i++) flight_step(&fl, pad);
         DBG[2] = 12;
         scene_frame(&fl.a, gm.wire ? 1 : 0, gm.shards, mb);
         left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
+        vis_k = vis_kn; ph_k = ph_kn; bx_k = bx_kn; by_k = by_kn;   /* the boss of the frame after kn: drawn by the SSP */
+        if (gm.boss_state) {                 /* after the ship; a new pose every fourth frame, its four quarters */
+            ph_kn = vis_kn ? (ph_kn + 1u) & 3u : 0u;
+            if (ph_kn == 0u) {                /* the pose from the table, then wire, shards and part order */
+                for (i = 0; i < 14u; i++) bmb[i] = boss_pose[gm.boss_pose][i];
+                scene_boss_tail(gm.boss_wire ? 1 : 0, gm.boss_shards, bmb);
+            }
+            bx_kn = gm.boss_x; by_kn = gm.boss_y;
+            mb[19] = 1;
+            vis_kn = 1u;
+        } else
+            vis_kn = 0u;
         DBG[2] = 13;
+        work_vc = VCOUNT;                    /* the 68000's own work of the frame done */
+        if (work_vc < 0xE0u && work_vc > work_max) work_max = work_vc;
         while (!answered) poll_svp();
         lines = t_ans - t_cmd;
         late = vb_ans - vb_cmd >= p;         /* answered after the blank that copies kn */
         if (lines > ssp_lines_max) ssp_lines_max = (uint16_t)(lines > 999u ? 999u : lines);
-        if (warm < WARM_FRAMES) warm++;      /* first frames: no pacing decision */
+        if (warm < WARM_FRAMES) { if (++warm == WARM_FRAMES) ready_max = work_max = 0; }   /* first frames: no pacing decision */
         else if (after_late) after_late = 0; /* the frame after a late one starts late: no decision */
         else if (late) {                     /* answered after the period: double it */
             misses++;

@@ -43,7 +43,7 @@
 static int verbose;
 
 /* x right, y up, z forward (the nose at +z), model units */
-struct part { const char *name; int nv; double v[12][3]; int nf; int f[10][4]; int mat; };
+struct part { const char *name; int nv; double v[12][3]; int nf; int f[12][4]; int mat; };
 
 #define FL 0.16
 #define FT 0.13
@@ -89,6 +89,85 @@ static const struct part parts[] = {
 /* engine exhausts on the back face of the fuselage, then the guns at the front of the wing tips */
 static const double points[4][3] = { { -0.065, 0.01, -0.70 }, { 0.065, 0.01, -0.70 }, { -1.02, -0.07, -0.40 },
                                      { 1.02, -0.07, -0.40 } };
+
+/* The dreadnought (the boss), seen from the front: x right, y up, its front toward -z.  Convex parts, drawn in this
+ * order: the six segments of a hexagonal hull ring (outer radius 1.3, inner 0.55, both stretched 1.4 in x, depth
+ * -0.15..0.15), two pylons, two turret pods, two spikes, the core (a hexagonal bipyramid in the ring's opening, trim)
+ * and two turret lights (trim).  Normalised on its own to radius 1. */
+#define NBMAX 16
+static struct part bparts[NBMAX];
+static int nbparts;
+
+static void bp_box(const char *name, double x0, double x1, double y0, double y1, double z0, double z1, int mat)
+{
+    static const int bf[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 }, { 3, 2, 6, 7 }, { 1, 5, 6, 2 },
+                                  { 0, 3, 7, 4 } };
+    struct part *p = &bparts[nbparts++];
+    int i, k;
+    double v[8][3] = { { x0, y1, z0 }, { x0, y1, z1 }, { x1, y1, z1 }, { x1, y1, z0 },
+                       { x0, y0, z0 }, { x0, y0, z1 }, { x1, y0, z1 }, { x1, y0, z0 } };
+    p->name = name; p->nv = 8; p->nf = 6; p->mat = mat;
+    for (i = 0; i < 8; i++) for (k = 0; k < 3; k++) p->v[i][k] = v[i][k];
+    for (i = 0; i < 6; i++) for (k = 0; k < 4; k++) p->f[i][k] = bf[i][k];
+}
+
+static void bp_spike(const char *name, double y0, double tip)
+{
+    struct part *p = &bparts[nbparts++];
+    double v[5][3] = { { -0.3, y0, -0.12 }, { 0.3, y0, -0.12 }, { 0.3, y0, 0.12 }, { -0.3, y0, 0.12 }, { 0.0, tip, 0.0 } };
+    static const int sf[5][4] = { { 0, 1, 2, 3 }, { 0, 1, 4, 4 }, { 1, 2, 4, 4 }, { 2, 3, 4, 4 }, { 3, 0, 4, 4 } };
+    int i, k;
+    p->name = name; p->nv = 5; p->nf = 5; p->mat = 0;
+    for (i = 0; i < 5; i++) for (k = 0; k < 3; k++) p->v[i][k] = v[i][k];
+    for (i = 0; i < 5; i++) for (k = 0; k < 4; k++) p->f[i][k] = sf[i][k];
+}
+
+static void boss_parts(void)
+{
+    static const char *seg[6] = { "ring 0", "ring 1", "ring 2", "ring 3", "ring 4", "ring 5" };
+    int i, k;
+    nbparts = 0;
+    for (i = 0; i < 6; i++) {
+        struct part *p = &bparts[nbparts++];
+        double a0 = i * M_PI / 3.0, a1 = (i + 1) * M_PI / 3.0, z;
+        int b;
+        p->name = seg[i]; p->nv = 8; p->nf = 4; p->mat = 0;
+        for (b = 0; b < 2; b++) {
+            z = b ? 0.15 : -0.15;
+            p->v[4 * b + 0][0] = 1.82 * cos(a0); p->v[4 * b + 0][1] = 1.131 * sin(a0); p->v[4 * b + 0][2] = z;
+            p->v[4 * b + 1][0] = 1.82 * cos(a1); p->v[4 * b + 1][1] = 1.131 * sin(a1); p->v[4 * b + 1][2] = z;
+            p->v[4 * b + 2][0] = 0.77 * cos(a1); p->v[4 * b + 2][1] = 0.55 * sin(a1); p->v[4 * b + 2][2] = z;
+            p->v[4 * b + 3][0] = 0.77 * cos(a0); p->v[4 * b + 3][1] = 0.55 * sin(a0); p->v[4 * b + 3][2] = z;
+        }
+        {
+            static const int rf[4][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 }, { 3, 2, 6, 7 } };
+            int j;
+            for (j = 0; j < 4; j++) for (k = 0; k < 4; k++) p->f[j][k] = rf[j][k];
+        }
+    }
+    bp_box("left pylon", -2.05, -1.70, -0.12, 0.12, -0.1, 0.1, 0);
+    bp_box("right pylon", 1.70, 2.05, -0.12, 0.12, -0.1, 0.1, 0);
+    bp_box("left pod", -2.55, -2.05, -0.38, 0.38, -0.3, 0.3, 0);
+    bp_box("right pod", 2.05, 2.55, -0.38, 0.38, -0.3, 0.3, 0);
+    bp_spike("upper spike", 0.95, 1.25);
+    bp_spike("lower spike", -0.95, -1.2);
+    {
+        struct part *p = &bparts[nbparts++];
+        p->name = "core"; p->nv = 8; p->nf = 12; p->mat = TRIM;
+        for (i = 0; i < 6; i++) {
+            double a = i * M_PI / 3.0 + M_PI / 6.0;
+            p->v[i][0] = 0.66 * cos(a); p->v[i][1] = 0.47 * sin(a); p->v[i][2] = 0.0;
+            p->f[i][0] = i; p->f[i][1] = (i + 1) % 6; p->f[i][2] = 6; p->f[i][3] = 6;
+            p->f[6 + i][0] = i; p->f[6 + i][1] = (i + 1) % 6; p->f[6 + i][2] = 7; p->f[6 + i][3] = 7;
+        }
+        p->v[6][0] = 0.0; p->v[6][1] = 0.0; p->v[6][2] = -0.45;
+        p->v[7][0] = 0.0; p->v[7][1] = 0.0; p->v[7][2] = 0.3;
+    }
+    bp_box("left light", -2.40, -2.20, -0.10, 0.10, -0.42, -0.30, TRIM);
+    bp_box("right light", 2.20, 2.40, -0.10, 0.10, -0.42, -0.30, TRIM);
+}
+/* the boss's turret muzzles (left, right) and the front of its core */
+static const double bpoints[3][3] = { { -2.30, 0.0, -0.42 }, { 2.30, 0.0, -0.42 }, { 0.0, 0.0, -0.45 } };
 
 static void help(void)
 {
@@ -144,35 +223,62 @@ static uint16_t q14(double v)
     return (uint16_t)(int16_t)q;
 }
 
+/* model m (0 ship, 1 boss): its parts al[first .. first + n - 1] centred on their bounding box and scaled to radius 1
+ * into pv; centre and scale returned for its points */
+static void normalise(const struct part *const *al, int first, int n, double pv[][12][3], double c[3], double *s)
+{
+    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, r2 = 0.0;
+    int p, i, k;
+    for (p = first; p < first + n; p++)
+        for (i = 0; i < al[p]->nv; i++)
+            for (k = 0; k < 3; k++) {
+                double q = al[p]->v[i][k];
+                if (q < lo[k]) lo[k] = q;
+                if (q > hi[k]) hi[k] = q;
+            }
+    for (k = 0; k < 3; k++) c[k] = 0.5 * (lo[k] + hi[k]);
+    for (p = first; p < first + n; p++)
+        for (i = 0; i < al[p]->nv; i++) {
+            double d = 0.0;
+            for (k = 0; k < 3; k++) { pv[p][i][k] = al[p]->v[i][k] - c[k]; d += pv[p][i][k] * pv[p][i][k]; }
+            if (d > r2) r2 = d;
+        }
+    *s = 1.0 / sqrt(r2);
+    for (p = first; p < first + n; p++)
+        for (i = 0; i < al[p]->nv; i++)
+            for (k = 0; k < 3; k++) pv[p][i][k] *= *s;
+}
+
+static void write_points(FILE *f, const char *nm, int n, const double (*pt)[3], const double c[3], double s)
+{
+    int i, k;
+    fprintf(f, "static const int16_t %s[%d][3] = {\n", nm, n);
+    for (i = 0; i < n; i++) {
+        double e[3];
+        for (k = 0; k < 3; k++) e[k] = (pt[i][k] - c[k]) * s;
+        fprintf(f, "    { %d, %d, %d },\n", (int16_t)q14(e[0]), (int16_t)q14(e[1]), (int16_t)q14(e[2]));
+    }
+    fprintf(f, "};\n");
+}
+
 static void write_tables(const char *name, const char *hname)
 {
     static uint16_t w[0x10000];
-    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, c[3], r2 = 0.0, s;
-    double pv[NPART][12][3];
-    int p, i, j, k, nquads = 0, nflip = 0;
+    static double pv[NPART + NBMAX][12][3];
+    const struct part *al[NPART + NBMAX];
+    double c[3], s, bc[3], bs;
+    int p, i, j, k, nquads = 0, nflip = 0, nall;
     unsigned nw;
     uint16_t recip[256], qw[1024];
     static const unsigned bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
     FILE *f;
 
-    for (p = 0; p < NPART; p++)
-        for (i = 0; i < parts[p].nv; i++)
-            for (k = 0; k < 3; k++) {
-                double q = parts[p].v[i][k];
-                if (q < lo[k]) lo[k] = q;
-                if (q > hi[k]) hi[k] = q;
-            }
-    for (k = 0; k < 3; k++) c[k] = 0.5 * (lo[k] + hi[k]);
-    for (p = 0; p < NPART; p++)
-        for (i = 0; i < parts[p].nv; i++) {
-            double d = 0.0;
-            for (k = 0; k < 3; k++) { pv[p][i][k] = parts[p].v[i][k] - c[k]; d += pv[p][i][k] * pv[p][i][k]; }
-            if (d > r2) r2 = d;
-        }
-    s = 1.0 / sqrt(r2);
-    for (p = 0; p < NPART; p++)
-        for (i = 0; i < parts[p].nv; i++)
-            for (k = 0; k < 3; k++) pv[p][i][k] *= s;
+    boss_parts();
+    for (p = 0; p < NPART; p++) al[p] = &parts[p];
+    for (p = 0; p < nbparts; p++) al[NPART + p] = &bparts[p];
+    nall = NPART + nbparts;
+    normalise(al, 0, NPART, pv, c, &s);
+    normalise(al, NPART, nbparts, pv, bc, &bs);
 
     for (j = 0; j < 4; j++)
         for (i = 0; i < 256; i++) {
@@ -189,9 +295,9 @@ static void write_tables(const char *name, const char *hname)
     recip[0] = 0;
     for (i = 1; i < 256; i++) recip[i] = (uint16_t)(i == 1 ? 32767 : lround(32768.0 / i));
 
-    nw = NPART;
-    for (p = 0; p < NPART; p++) {
-        const struct part *pt = &parts[p];
+    nw = (unsigned)nall;
+    for (p = 0; p < nall; p++) {
+        const struct part *pt = al[p];
         double pc[3] = { 0, 0, 0 };
         if (pt->nv > MAXV) cli_error(3, "part %s: more than %d vertices", pt->name, MAXV);
         for (i = 0; i < pt->nv; i++) for (k = 0; k < 3; k++) pc[k] += pv[p][i][k] / pt->nv;
@@ -237,8 +343,9 @@ static void write_tables(const char *name, const char *hname)
     f = open_out(name);
     fprintf(f, "; model.inc -- generated by mkmodel (tools/mkmodel.c); do not edit.\n");
     fprintf(f, "; QW[256 r + v]: the 4 pixels of a word in dither row r for colour value v; RECIP[n] = min(32767,\n");
-    fprintf(f, "; round(32768 / n)), RECIP[0] = 0; PIDX: the record address of each part; records: NV, NV points (x, y, z,\n");
-    fprintf(f, "; Q14), NQ, NQ quads (normal x, y, z Q14, vertex indices a, b, c, d, material offset).\n");
+    fprintf(f, "; round(32768 / n)), RECIP[0] = 0; PIDX: the record address of each part (the ship's, then the boss's);\n");
+    fprintf(f, "; records: NV, NV points (x, y, z, Q14), NQ, NQ quads (normal x, y, z Q14, vertex indices a, b, c, d,\n");
+    fprintf(f, "; material offset); SINT; DIRX, DIRY.\n");
     fprintf(f, "        org 0x%04X\n", QW_BASE);
     dw_block(f, 1024, qw);
     fprintf(f, "        org 0x%04X\n", RECIP_BASE);
@@ -258,17 +365,14 @@ static void write_tables(const char *name, const char *hname)
     close_out(f, name);
 
     f = open_out(hname);
-    fprintf(f, "/* ship.h -- generated by mkmodel (tools/mkmodel.c); do not edit.  Part count; engine exhausts and guns, Q14. */\n");
-    fprintf(f, "#define NPART %d\nstatic const int16_t ship_point[4][3] = {\n", NPART);
-    for (i = 0; i < 4; i++) {
-        double e[3];
-        for (k = 0; k < 3; k++) e[k] = (points[i][k] - c[k]) * s;
-        fprintf(f, "    { %d, %d, %d },\n", (int16_t)q14(e[0]), (int16_t)q14(e[1]), (int16_t)q14(e[2]));
-    }
-    fprintf(f, "};\n");
+    fprintf(f, "/* ship.h -- generated by mkmodel (tools/mkmodel.c); do not edit.  Part counts; the ship's engine exhausts and\n");
+    fprintf(f, " * guns, the boss's turret muzzles and core front, Q14. */\n");
+    fprintf(f, "#define NPART %d\n#define NBPART %d\n", NPART, nbparts);
+    write_points(f, "ship_point", 4, points, c, s);
+    write_points(f, "boss_point", 3, bpoints, bc, bs);
     close_out(f, hname);
-    printf("%s: %d parts, %d faces (%d rewound), %u words at 0x%04X; %s written\n", name, NPART, nquads, nflip, nw,
-           (unsigned)MODEL_BASE, hname);
+    printf("%s: %d parts (%d ship, %d boss), %d faces (%d rewound), %u words at 0x%04X; %s written\n", name, nall, NPART,
+           nbparts, nquads, nflip, nw, (unsigned)MODEL_BASE, hname);
 }
 
 static void write_addr(const char *name)

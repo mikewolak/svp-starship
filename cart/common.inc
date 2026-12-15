@@ -3,7 +3,7 @@
 ; SPDX-License-Identifier: GPL-3.0-only
 ;
 ; RAM0: 0x00..0x02 (r3|00..r3|10) constants: the PM4 mode of the span writes, the IRAM addresses of MASKL and MASKR;
-; 0x10..0x2F and 0x60..0x6F variables; 0x30..0x4F the mailbox (view, light, view direction, wire, shards, part order) and line variables.
+; 0x10..0x2F and 0x60..0x6F variables; 0x30..0x5B the mailbox (view, light, view direction, wire, shards, part count, boss, part order); 0x80.. line and pass variables.
 ; RAM1: 0x00..0x02 (r7|00..r7|10) the point or normal being read; 0x10..0x28 the window x of the part's vertices
 ; (9.7 pixels); 0x40..0x6F their window rows.
 K       equ 0x10        ; command from the 68000
@@ -45,13 +45,18 @@ WIRE    equ 0x3E        ; not 0: the edges of every face drawn in colour 15, no 
 EXPL    equ 0x3F        ; not 0: shards; the distance factor of their flight out, Q15
 EROT    equ 0x40        ; shards: turn, 256 a turn (times 1, 2 or 3 by the triangle)
 ESC     equ 0x41        ; shards: size, Q15
-ORD     equ 0x42        ; part order, drawn first to last
-MBOX_W  equ 18 + NPART
-LSY     equ 0x4A        ; line: step a pixel in y, 9.7
-XX      equ 0x4B        ; line: position, 9.7
-YY      equ 0x4C
-PAT     equ 0x4D        ; line: pixel word for the overwrite write
-T2      equ 0x4E        ; scratch
+NORDV   equ 0x42        ; parts to draw
+BOSSV   equ 0x43        ; ship mailbox: not 0: a second pass draws the boss from the boss mailbox
+ORD     equ 0x44        ; part order, drawn first to last (at most 24)
+MBOX_W  equ 44
+LSY     equ 0x80        ; line: step a pixel in y, 9.7
+XX      equ 0x81        ; line: position, 9.7
+YY      equ 0x82
+PAT     equ 0x83        ; line: pixel word for the overwrite write
+T2      equ 0x84        ; scratch
+PASS    equ 0x85        ; 0: the ship, 1: the boss
+MBA     equ 0x86        ; DRAM word of the mailbox of this pass
+CR      equ 0x87        ; rows cleared in this pass
 W0      equ 0x60        ; span: first word
 NW      equ 0x61        ; span: words after the first
 M       equ 0x62        ; span: mask of the first word
@@ -85,7 +90,7 @@ YRB     equ 0x40        ; RAM1: vertex row
 
 MODE_INC   equ 0x0818   ; PMC mode: DRAM (address bits 20..16 = 0x18), increment 1
 MODE_OWI   equ 0x0C18   ; PMC mode: DRAM, increment 1, overwrite (nibbles 0 are not written)
-MBOX       equ 0x7000   ; mailbox, DRAM word 0x187000
+MBOX       equ 0x7000   ; mailbox, DRAM word 0x187000 (the ship); the boss's at MBOX + 0x40
 MODE_IRAM  equ 0x081C   ; PMC mode: IRAM (address bits 20..16 = 0x1C), increment 1
 IRAM_PM    equ 0x8000   ; IRAM word 0 as PM address 0x1C8000 (svpdoc.txt section 3)
 MASKL      equ 0x03F8   ; IRAM: masks of the first word of a span by x0 & 3

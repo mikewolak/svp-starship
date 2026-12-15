@@ -36,13 +36,14 @@
 #define ENEMY_PAT (ART_PAT + ART_ENEMY)
 
 struct enemy { int16_t x0, y0, z, amp, yamp, vx, hp, state, cool, t, sx, sy, half; uint16_t ph, dph, ph2, dph2; };
-struct eshot { int16_t x0, y0, tx, ty, t; };
+struct eshot { int16_t x0, y0, tx, ty, t, big; };
 struct shard { int16_t x, y, vx, vy, life; };
 
 static struct enemy en[NENEMY];
 static struct eshot es[NESHOT];
 static struct shard sh[NSHARD];
 static int16_t spawn_t = 90;
+static int16_t boss_ox, boss_oy;            /* the boss's offset by the view's turns */
 static uint32_t rnd = 0x9E3779B9u;
 
 static uint16_t rnd16(void) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; return (uint16_t)rnd; }
@@ -56,6 +57,29 @@ void game_init(struct game *g)
     for (i = 0; i < NENEMY; i++) en[i].state = 0;
     for (i = 0; i < NESHOT; i++) es[i].t = -1;
     for (i = 0; i < NSHARD; i++) sh[i].life = 0;
+    g->boss_state = 0; g->boss_next = BOSS_FIRST; g->boss_wire = g->boss_shards = 0; g->boss_flash = 0;
+    g->boss_x = 96; g->boss_y = -64; g->boss_pose = 0;
+}
+
+/* a shot from (x0, y0) to (tx, ty); big: the boss's */
+static void fire_shot(int16_t x0, int16_t y0, int16_t tx, int16_t ty, int16_t big)
+{
+    unsigned j;
+    for (j = 0; j < NESHOT; j++)
+        if (es[j].t < 0) { es[j].x0 = x0; es[j].y0 = y0; es[j].tx = tx; es[j].ty = ty; es[j].t = 0; es[j].big = big; return; }
+}
+
+/* n shards flying out from (x, y) */
+static void burst(int16_t x, int16_t y, unsigned n)
+{
+    unsigned i;
+    for (i = 0; i < NSHARD && n; i++)
+        if (!sh[i].life) {
+            sh[i].x = (int16_t)(x * 16); sh[i].y = (int16_t)(y * 16);
+            sh[i].vx = (int16_t)(rrange(96) - 48); sh[i].vy = (int16_t)(rrange(96) - 48);
+            sh[i].life = 28;
+            n--;
+        }
 }
 
 static void spr(uint16_t *s, int16_t x, int16_t y, uint16_t size, uint16_t attr)
@@ -83,13 +107,13 @@ static void explode(struct enemy *e)
 }
 
 void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t bpos[NBOLT][2], int16_t scx,
-               int16_t scy, int16_t sweep_x, int16_t sweep_y, uint16_t *sat, unsigned e_spr, unsigned s_spr, unsigned h_spr,
-               unsigned l_spr, struct game_events *ev)
+               int16_t scy, int16_t sweep_x, int16_t sweep_y, const int16_t *bmb, uint16_t *sat, unsigned e_spr,
+               unsigned s_spr, unsigned h_spr, unsigned l_spr, unsigned b_spr, struct game_events *ev)
 {
     static const uint16_t tile_off[4] = { 0, 16, 25, 29 }, size_code[4] = { 0x0F00, 0x0A00, 0x0500, 0x0000 };
     static const int16_t half[4] = { 16, 12, 8, 4 };
     unsigned i, j;
-    ev->enemy_fire = ev->enemy_boom = ev->ship_hit = ev->ship_boom = 0;
+    ev->enemy_fire = ev->enemy_boom = ev->ship_hit = ev->ship_boom = ev->boss_fire = 0;
 
     /* the ship */
     if (g->hit_flash) g->hit_flash--;
@@ -101,8 +125,73 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         if (g->dead > WIRE_FRAMES + 150) { g->dead = 0; g->wire = 0; g->shards = 0; g->life = LIFE_MAX; }
     }
 
+    /* the boss */
+    if (!g->boss_state && g->kills >= g->boss_next && !g->dead) {
+        g->boss_state = 1; g->boss_t = 0; g->boss_hp = BOSS_HP; g->boss_flash = 0; boss_ox = boss_oy = 0;
+        g->boss_wire = g->boss_shards = 0;
+    }
+    if (g->boss_flash) g->boss_flash--;
+    if (g->boss_state) {
+        uint16_t ph = (uint16_t)(g->boss_t * 90u);
+        int16_t tx = (int16_t)(96 + ((64 * (int32_t)scene_fsin(ph)) >> 14));
+        int16_t ty = (int16_t)(20 + ((10 * (int32_t)scene_fsin((uint16_t)(2u * ph + 16384u))) >> 14));
+        g->boss_t++;
+        boss_ox = (int16_t)(boss_ox + (sweep_x >> 9) - (boss_ox >> 5));   /* the view's turn moves it, held near */
+        boss_oy = (int16_t)(boss_oy + (sweep_y >> 9) - (boss_oy >> 5));
+        if (boss_ox > 48) boss_ox = 48;
+        if (boss_ox < -48) boss_ox = -48;
+        if (boss_oy > 16) boss_oy = 16;
+        if (boss_oy < -16) boss_oy = -16;
+        g->boss_x = (int16_t)(tx + boss_ox);
+        g->boss_y = (int16_t)(ty + boss_oy);
+        if (g->boss_state == 1) {                  /* entering: down from above the screen in 120 frames */
+            int32_t u = 120 - g->boss_t;
+            g->boss_y = (int16_t)(g->boss_y - (u * u * 84) / 14400);
+            if (g->boss_t >= 120) { g->boss_state = 2; g->boss_t = 120; }
+        }
+        g->boss_pose = (uint16_t)((g->boss_t >> 2) & 255);
+        if (g->boss_state == 2 && !g->dead) {     /* turrets in turn every 40 frames; a spread of 3 every 180 */
+            int16_t pt[3][2];
+            scene_boss_points(bmb, pt);
+            if (g->boss_t % 40 == 0) {
+                unsigned m = (unsigned)(g->boss_t / 40) & 1u;
+                fire_shot((int16_t)(g->boss_x + pt[m][0]), (int16_t)(g->boss_y + pt[m][1]), scx, scy, 1);
+                ev->boss_fire = 1;
+            }
+            if (g->boss_t % 180 == 90) {
+                int16_t d;
+                for (d = -48; d <= 48; d += 48)
+                    fire_shot((int16_t)(g->boss_x + pt[2][0]), (int16_t)(g->boss_y + pt[2][1]), (int16_t)(scx + d), scy, 1);
+                ev->boss_fire = 1;
+            }
+            for (j = 0; j < NBOLT; j++) {          /* bolts deep in their flight into the core */
+                if (!bolt[j].s || bolt[j].s >= 224) continue;
+                if (iabs((int16_t)(bpos[j][0] - (g->boss_x + pt[2][0]))) <= 24 &&
+                    iabs((int16_t)(bpos[j][1] - (g->boss_y + pt[2][1]))) <= 16) {
+                    bolt[j].s = 0;
+                    g->boss_flash = 4;
+                    burst(bpos[j][0], bpos[j][1], 1);
+                    if (--g->boss_hp <= 0) {
+                        g->boss_state = 3; g->boss_t = 0; g->kills = (uint16_t)(g->kills + 5); ev->ship_boom = 1;
+                    }
+                }
+            }
+        }
+        if (g->boss_state == 3) {                 /* breaking up: wire, shards, explosions over it */
+            g->boss_wire = (int16_t)(g->boss_t <= WIRE_FRAMES ? g->boss_t : 0);
+            g->boss_shards = (int16_t)(g->boss_t > WIRE_FRAMES ? g->boss_t - WIRE_FRAMES : 0);
+            if (g->boss_t % 8 == 1 && g->boss_t < 90)
+                burst((int16_t)(g->boss_x + 16 + rrange(96)), (int16_t)(g->boss_y + 8 + rrange(48)), 3);
+            if (g->boss_t == WIRE_FRAMES + 1) ev->ship_boom = 1;
+            if (g->boss_t > WIRE_FRAMES + 130) {
+                g->boss_state = 0; g->boss_wire = g->boss_shards = 0;
+                g->boss_next = (uint16_t)(g->kills + 12);
+            }
+        }
+    }
+
     /* births */
-    if (--spawn_t <= 0) {
+    if (!g->boss_state && --spawn_t <= 0) {
         spawn_t = (int16_t)(40 + rrange(90));
         for (i = 0; i < NENEMY; i++)
             if (!en[i].state) {
@@ -124,7 +213,7 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         int16_t t;
         if (e->state == 2) {                       /* exploding: flash */
             int16_t f = (int16_t)((e->t >> 2) & 1);
-            spr(s, (int16_t)(e->sx - 8), (int16_t)(e->sy - 8), 0x0500, (uint16_t)(0x4000u | (ART_PAT + ART_FLASH + 4u * (uint16_t)f)));
+            spr(s, (int16_t)(e->sx - 8), (int16_t)(e->sy - 8), 0x0500, (uint16_t)(0xC000u | (ART_PAT + ART_FLASH + 4u * (uint16_t)f)));
             if (++e->t >= 10) e->state = 0;
             continue;
         }
@@ -151,16 +240,12 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
             if (b > 4) b = 4;
             e->half = half[k];
             spr(s, (int16_t)(e->sx - half[k]), (int16_t)(e->sy - half[k]), size_code[k],
-                (uint16_t)(0x6000u | (ENEMY_PAT + 30u * (uint16_t)b + tile_off[k])));
+                (uint16_t)(0xE000u | (ENEMY_PAT + 30u * (uint16_t)b + tile_off[k])));
         }
         if (e->cool > 0) e->cool--;
         else if (e->z < 900 && e->z > 250 && !g->dead && e->sx > 16 && e->sx < 304 && e->sy > 16 && e->sy < 200) {
-            for (j = 0; j < NESHOT; j++)
-                if (es[j].t < 0) {
-                    es[j].x0 = e->sx; es[j].y0 = e->sy; es[j].tx = scx; es[j].ty = scy; es[j].t = 0;
-                    ev->enemy_fire = 1;
-                    break;
-                }
+            fire_shot(e->sx, e->sy, scx, scy, 0);
+            ev->enemy_fire = 1;
             e->cool = (int16_t)(50 + rrange(70));
         }
     }
@@ -200,8 +285,10 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
             }
             continue;
         }
-        if (q->t < SHOT_T / 2) spr(s, (int16_t)(x - 4), (int16_t)(y - 4), 0x0000, (uint16_t)(0x6000u | (ART_PAT + ART_SHOT)));
-        else spr(s, (int16_t)(x - 8), (int16_t)(y - 8), 0x0500, (uint16_t)(0x6000u | (ART_PAT + ART_SHOT + 1u)));
+        if (q->big)                                /* the boss's: 16 x 16 in its core colours (palette line 0) */
+            spr(s, (int16_t)(x - 8), (int16_t)(y - 8), 0x0500, (uint16_t)(0x8000u | (ART_PAT + ART_SHOT + 1u)));
+        else if (q->t < SHOT_T / 2) spr(s, (int16_t)(x - 4), (int16_t)(y - 4), 0x0000, (uint16_t)(0xE000u | (ART_PAT + ART_SHOT)));
+        else spr(s, (int16_t)(x - 8), (int16_t)(y - 8), 0x0500, (uint16_t)(0xE000u | (ART_PAT + ART_SHOT + 1u)));
     }
 
     /* shards */
@@ -213,7 +300,7 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         p->x = (int16_t)(p->x + p->vx);
         p->y = (int16_t)(p->y + p->vy);
         spr(s, (int16_t)((p->x >> 4) - 4), (int16_t)((p->y >> 4) - 4), 0x0000,
-            (uint16_t)(0x4000u | (ART_PAT + ART_SHARD + (uint16_t)((p->life >> 2) & 3))));
+            (uint16_t)(0xC000u | (ART_PAT + ART_SHARD + (uint16_t)((p->life >> 2) & 3))));
     }
 
     /* life bar */
@@ -223,5 +310,15 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         if (q > 4) q = 4;
         spr(sat + 4u * (l_spr + j), (int16_t)(96 + 32 * (int16_t)j), 8, 0x0C00,
             (uint16_t)(0xE000u | (ART_PAT + ART_BAR + 4u * (uint16_t)q)));
+    }
+    /* boss bar: 4 sprites at (96 + 32 i, 196), palette line 2 (fill 13, empty 14, frame 15), while the boss is up */
+    for (j = 0; j < 4u; j++) {
+        int16_t q = (int16_t)(g->boss_hp * 16 / BOSS_HP - 4 * (int16_t)j);
+        if (q < 0) q = 0;
+        if (q > 4) q = 4;
+        if (g->boss_state == 1 || g->boss_state == 2)
+            spr(sat + 4u * (b_spr + j), (int16_t)(96 + 32 * (int16_t)j), 196, 0x0C00,
+                (uint16_t)(0xC000u | (ART_PAT + ART_BAR + 4u * (uint16_t)q)));
+        else hide(sat + 4u * (b_spr + j));
     }
 }

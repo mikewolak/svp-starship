@@ -157,9 +157,17 @@ wait_cmd:
         ldi (r3|00), MODE_OWI
         ldi (r3|01), MASKL
         ldi (r3|10), MASKR
+        ldi A, 0x0000
+        ld ram0[PASS], A
+        ldi A, MBOX
+        ld ram0[MBA], A
+        ldi A, 0x0060
+        ld ram0[CR], A
+pass_start:
 ; mailbox: MBOX_W words to RAM0 MAT..
         ld -, AL
-        ldi EXT6, MBOX
+        ld A, ram0[MBA]
+        ld EXT6, A
         ldi EXT6, MODE_INC
         ld -, EXT4
         ldi r0, MAT
@@ -173,7 +181,7 @@ mb_rd:
         bra n=0, mb_rd
         ldi A, 0x0000
         ld ram0[TRI], A
-; clear: 160 rows of 64 words
+; clear: CR rows of 32 words
         ldi Y, 0x0000
         ldi A, 0x0000
         ld ram0[CJ], A
@@ -202,7 +210,7 @@ clr_w:
         ld A, ram0[CJ]
         addi 0x01
         ld ram0[CJ], A
-        subi 0x60
+        sub A, ram0[CR]
         bra n=1, clr_row
 
 ; ---------------------------------------------------------------- parts in the mailbox's order
@@ -211,7 +219,7 @@ clr_w:
         ld ram0[OI], A
 patch:
         ld A, ram0[OI]
-        subi NPART
+        sub A, ram0[NORDV]
         bra n=0, done
         ld A, ram0[OI]
         addi ORD
@@ -363,6 +371,24 @@ q_lit:
         call always, tri
         bra always, q_loop
 done:
+        ld A, ram0[PASS]        ; after the ship: the boss when the ship mailbox asks for it
+        andi 0x01
+        bra z=0, answer
+        ld A, ram0[BOSSV]
+        andi A, 0xFFFF
+        bra z=1, answer
+        ldi A, 0x0001
+        ld ram0[PASS], A
+        ldi A, MBOX + 0x40
+        ld ram0[MBA], A
+        ldi A, 0x0040
+        ld ram0[CR], A
+        ld A, ram0[BUFOFF]      ; the boss in words 32..63 of the buffer
+        addi 0x20
+        ld ram0[BUFOFF], A
+        ld ram0[ROWB], A
+        bra always, pass_start
+answer:
         ld A, ram0[K]
         ld EXT3, A
         bra always, wait_cmd

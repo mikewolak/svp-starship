@@ -25,11 +25,16 @@
 #include "scene.h"
 #include "ship.h"
 
-typedef char npart_matches[(NPART == SCENE_NPART) ? 1 : -1];
+typedef char npart_matches[(NPART == SCENE_NPART && NBPART == SCENE_NBPART) ? 1 : -1];
+
+static void proj(const int16_t mb[MBOX_WORDS], const int16_t (*p)[3], unsigned n, int16_t (*pt)[2]);
 
 #define K      (68 * 256)
 #define OX     64
 #define OY     48
+#define BK     (60 * 256)          /* the boss: 60 pixels to its radius, centred at (64, 32) of its 128 x 64 window */
+#define BOX    64
+#define BOY    32
 #define CT     15652               /* cos 0.30, Q14 */
 #define ST     4842                /* sin 0.30 */
 #define LE0    (-7373)             /* light in eye space, Q14: (-0.45, 0.65, 0.61) */
@@ -38,11 +43,12 @@ typedef char npart_matches[(NPART == SCENE_NPART) ? 1 : -1];
 
 #define RGB(r, g, b) (uint16_t)((b) << 9 | (g) << 5 | (r) << 1)
 const uint16_t scene_cram[64] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, RGB(1, 0, 1), RGB(2, 1, 2), RGB(2, 1, 3), RGB(3, 2, 4), RGB(4, 2, 5), RGB(5, 3, 5), RGB(5, 4, 6), RGB(6, 5, 7),
+    RGB(3, 0, 0), RGB(4, 0, 0), RGB(5, 1, 0), RGB(6, 2, 0), RGB(7, 3, 0), RGB(7, 5, 1), RGB(7, 7, 3),
     0, RGB(1, 1, 2), RGB(1, 2, 2), RGB(2, 2, 3), RGB(2, 3, 4), RGB(3, 4, 4), RGB(4, 4, 5), RGB(4, 5, 6), RGB(5, 6, 7),
     RGB(2, 0, 0), RGB(3, 1, 0), RGB(4, 1, 0), RGB(5, 2, 0), RGB(6, 2, 0), RGB(7, 3, 0), RGB(7, 4, 1),
     0, RGB(3, 3, 3), RGB(5, 5, 5), RGB(7, 7, 7), RGB(7, 7, 2), RGB(7, 4, 0), RGB(6, 1, 0), RGB(7, 7, 5),
-    RGB(7, 0, 1), RGB(7, 3, 5), RGB(7, 7, 7), 0, 0, 0, 0, 0,
+    RGB(7, 0, 1), RGB(7, 3, 5), RGB(7, 7, 7), 0, 0, RGB(7, 1, 1), RGB(1, 1, 2), RGB(6, 6, 6),
     0, RGB(7, 7, 7), RGB(2, 1, 3), RGB(3, 2, 4), RGB(4, 2, 5), RGB(5, 3, 6), RGB(6, 4, 7), RGB(7, 6, 7),
     RGB(7, 1, 1), RGB(7, 4, 1), RGB(0, 3, 0), RGB(1, 7, 1), RGB(6, 7, 6), RGB(1, 6, 1), RGB(1, 1, 2), RGB(6, 6, 6) };
 
@@ -88,10 +94,11 @@ static void sincos(int32_t t, int32_t *s, int32_t *c)
     *c = 16384 - t2 / 2 + qm(qm(t2, t2), 683);
 }
 
-void scene_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_t mb[MBOX_WORDS])
+static void view_frame(const struct attitude *at, int16_t wire, int16_t shards, int32_t kk, int16_t ox, int16_t oy,
+                       unsigned first, unsigned n, int16_t mb[MBOX_WORDS])
 {
     int32_t sr, cr, sy, cy, sp, cp, t2[2], a[3][3], r[3][3];
-    unsigned i, k;
+    unsigned k;
     sincos(at->roll, &sr, &cr);
     sincos(at->yaw, &sy, &cy);
     sincos(at->pitch, &sp, &cp);
@@ -105,13 +112,19 @@ void scene_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_
         r[0][k] = a[0][k];
         r[1][k] = qm(CT, a[1][k]) + qm(ST, a[2][k]);
         r[2][k] = qm(ST, a[1][k]) + qm(-CT, a[2][k]);
-        mb[k] = (int16_t)qm(r[0][k], K);
-        mb[4u + k] = (int16_t)-qm(r[1][k], K);
+        mb[k] = (int16_t)qm(r[0][k], kk);
+        mb[4u + k] = (int16_t)-qm(r[1][k], kk);
         mb[8u + k] = (int16_t)(qm(LE0, r[0][k]) + qm(LE1, r[1][k]) + qm(LE2, r[2][k]));
         mb[11u + k] = (int16_t)r[2][k];
     }
-    mb[3] = OX * 128;
-    mb[7] = OY * 128;
+    mb[3] = (int16_t)(ox * 128);
+    mb[7] = (int16_t)(oy * 128);
+    scene_mailbox_tail(mb, wire, shards, first, n);
+}
+
+void scene_mailbox_tail(int16_t mb[MBOX_WORDS], int16_t wire, int16_t shards, unsigned first, unsigned n)
+{
+    unsigned i;
     mb[14] = wire;
     mb[15] = mb[16] = 0;
     mb[17] = 32767;
@@ -123,7 +136,32 @@ void scene_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_
         mb[16] = (int16_t)(3 * shards);
         mb[17] = (int16_t)(32767 - 160 * shards < 9000 ? 9000 : 32767 - 160 * shards);
     }
-    for (i = 0; i < SCENE_NPART; i++) mb[18u + i] = (int16_t)i;
+    mb[18] = (int16_t)n;
+    mb[19] = 0;
+    for (i = 0; i < 24u; i++) mb[20u + i] = (int16_t)(i < n ? first + i : 0u);
+}
+
+void scene_boss_tail(int16_t wire, int16_t shards, int16_t mb[MBOX_WORDS])
+{
+    scene_mailbox_tail(mb, wire, shards, NPART, NBPART);
+}
+
+void scene_boss_pose(unsigned i, struct attitude *a)
+{
+    uint16_t ph = (uint16_t)(i << 8);
+    a->yaw = (int16_t)(((int32_t)BYAW_MAX * 13 / 16 * scene_fsin(ph)) >> 14);
+    a->roll = (int16_t)(((int32_t)BROLL_MAX * scene_fsin((uint16_t)(3u * ph))) >> 14);
+    a->pitch = (int16_t)(((int32_t)BPITCH_MAX * scene_fsin((uint16_t)(2u * ph + 9000u))) >> 14);
+}
+
+void scene_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_t mb[MBOX_WORDS])
+{
+    view_frame(at, wire, shards, K, OX, OY, 0, NPART, mb);
+}
+
+void scene_boss_frame(const struct attitude *at, int16_t wire, int16_t shards, int16_t mb[MBOX_WORDS])
+{
+    view_frame(at, wire, shards, BK, BOX, BOY, NPART, NBPART, mb);
 }
 
 void scene_test(unsigned t, struct attitude *a, int16_t *wire, int16_t *shards)
@@ -155,14 +193,49 @@ void scene_test(unsigned t, struct attitude *a, int16_t *wire, int16_t *shards)
 
 void scene_points(const int16_t mb[MBOX_WORDS], int16_t pt[4][2])
 {
+    proj(mb, ship_point, 4u, pt);
+}
+
+static void proj(const int16_t mb[MBOX_WORDS], const int16_t (*p)[3], unsigned n, int16_t (*pt)[2])
+{
     unsigned i, k;
-    for (i = 0; i < 4u; i++) {
+    for (i = 0; i < n; i++) {
         int32_t x = 0, y = 0;
         for (k = 0; k < 3u; k++) {
-            x += (int32_t)ship_point[i][k] * mb[k];
-            y += (int32_t)ship_point[i][k] * mb[4u + k];
+            x += (int32_t)p[i][k] * mb[k];
+            y += (int32_t)p[i][k] * mb[4u + k];
         }
         pt[i][0] = (int16_t)(((x >> 15) + mb[3]) >> 7);
         pt[i][1] = (int16_t)(((y >> 15) + mb[7]) >> 7);
     }
+}
+
+void scene_boss_points(const int16_t mb[MBOX_WORDS], int16_t pt[3][2])
+{
+    proj(mb, boss_point, 3u, pt);
+}
+
+void scene_test_mailboxes(unsigned t, int16_t mb[MBOX_WORDS], int16_t bmb[MBOX_WORDS])
+{
+    struct attitude a, ba;
+    int16_t wire, shards, bwire = 0, bshards = 0;
+    unsigned u, gi;
+    static const int16_t g[5] = { -2, -1, 0, 1, 2 };
+    if (t < NTEST_SHIP) {
+        scene_test(t, &a, &wire, &shards);
+        scene_frame(&a, wire, shards, mb);
+        scene_boss_frame(&a, 0, 0, bmb);
+        return;
+    }
+    a.roll = a.yaw = a.pitch = 0;                  /* the boss: the ship level and whole */
+    scene_frame(&a, 0, 0, mb);
+    mb[19] = 1;
+    u = t - NTEST_SHIP;
+    gi = u;
+    if (u >= 125u + 8u) { bshards = (int16_t)(2u * (u - 133u) + 1u); gi = (u * 17u) % 125u; }
+    else if (u >= 125u) { bwire = 1; gi = (u * 17u) % 125u; }
+    ba.roll = (int16_t)(g[gi / 25u] * BROLL_MAX / 2);
+    ba.yaw = (int16_t)(g[gi / 5u % 5u] * BYAW_MAX / 2);
+    ba.pitch = (int16_t)(g[gi % 5u] * BPITCH_MAX / 2);
+    scene_boss_frame(&ba, bwire, bshards, bmb);
 }

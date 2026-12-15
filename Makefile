@@ -18,12 +18,12 @@ B         = gen
 T         = tools
 
 # scene frames checked by make check (all 512 with CHECK_FRAMES="$$(seq 0 511)")
-CHECK_FRAMES = $$(seq 0 708)
+CHECK_FRAMES = $$(seq 0 873)
 # emulator frames captured by make shots (60 a second)
 SHOT_FRAMES = 60 90 120 150 180 240 300 360 420 480 540 600
 SHOT_RUN    = 620
 
-TOOLS = $(B)/mkmodel $(B)/mkart $(B)/mkrom $(B)/tref $(B)/ssp16sim $(B)/lrshot
+TOOLS = $(B)/mkmodel $(B)/mkart $(B)/mkposes $(B)/mkrom $(B)/tref $(B)/ssp16sim $(B)/lrshot
 
 all: $(B)/starship.bin $(TOOLS)
 
@@ -38,6 +38,11 @@ $(B)/mkart: $(T)/mkart.c $(T)/cli.c $(T)/cli.h
 	$(CC) $(CFLAGS) -D_XOPEN_SOURCE=700 -o $@ $(T)/mkart.c $(T)/cli.c -lm
 $(B)/art.h: $(B)/mkart
 	$(B)/mkart $@
+$(B)/mkposes: $(T)/mkposes.c cart/scene.c cart/scene.h $(B)/ship.h $(T)/cli.c $(T)/cli.h
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) -I$(B) -o $@ $(T)/mkposes.c cart/scene.c $(T)/cli.c
+$(B)/boss_poses.h: $(B)/mkposes
+	$(B)/mkposes $@
 $(B)/mkrom: $(T)/mkrom.c $(T)/cli.c $(T)/cli.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -o $@ $(T)/mkrom.c $(T)/cli.c
@@ -58,7 +63,7 @@ $(B)/iram.inc: $(B)/iram.raw $(B)/mkmodel
 $(B)/crt0.o: cart/crt0.s
 	@mkdir -p $(B)
 	$(M68K)gcc -m68000 -c -x assembler-with-cpp -DHDR_SERIAL='"MK-1229 "' -o $@ cart/crt0.s
-$(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h cart/game.h $(B)/art.h
+$(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h cart/game.h $(B)/art.h $(B)/boss_poses.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/main.c
 $(B)/game.o: cart/game.c cart/game.h cart/flight.h cart/scene.h $(B)/art.h

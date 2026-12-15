@@ -192,23 +192,29 @@ static void edge(const uint16_t *r1m, uint16_t i0, uint16_t i1)
 static unsigned render(unsigned k)
 {
     uint16_t r1m[256];   /* SSP RAM1: (r7|00..10) at 0..2, vertex x at 0x10.., rows at 0x40.. */
-    unsigned i, j, oi;
-    for (i = 0; i < MBOX_WORDS; i++) mbx[i] = dram[MBOX_BASE + i];
+    unsigned i, j, oi, pass, rows_n;
+    uint16_t boss = 0;
     bufoff_g = (uint16_t)((k & 1u) << 6);
     writes = 0;
-    tri_count = 0;
     memset(r1m, 0, sizeof r1m);
-    for (j = 0; j < WIN_H; j++)
+    for (pass = 0; pass < 2u; pass++) {     /* the ship; then the boss when the ship mailbox asks for it */
+    for (i = 0; i < MBOX_WORDS; i++) mbx[i] = dram[MBOX_BASE + 0x40u * pass + i];
+    if (pass == 0u) boss = mbx[19];
+    else if (!boss) break;
+    else bufoff_g = (uint16_t)(bufoff_g + 32u);
+    rows_n = pass ? (unsigned)BOSS_H : (unsigned)WIN_H;
+    tri_count = 0;
+    for (j = 0; j < rows_n; j++)
         for (i = 0; i < 32u; i++) dram[FB_STRIDE * j + bufoff_g + i] = 0;
-    for (oi = 0; oi < SCENE_NPART; oi++) {
-        uint16_t stream = prog[(uint16_t)(mbx[18u + oi] + PIDX_BASE)], nv, nq;
+    for (oi = 0; (int16_t)(oi - mbx[18]) < 0; oi++) {
+        uint16_t stream = prog[(uint16_t)(mbx[20u + oi] + PIDX_BASE)], nv, nq;
         nv = prog[stream++];
         for (i = 0; (int16_t)(nv - 1u - i) >= 0; i++) {
             uint16_t v[3], nx, ny;
             v[0] = prog[stream++]; v[1] = prog[stream++]; v[2] = prog[stream++];
             nx = hi((int32_t)((uint32_t)sum3(v, mbx) + ((uint32_t)mbx[3] << 16)));
             ny = hi((int32_t)((uint32_t)sum3(v, mbx + 4) + ((uint32_t)mbx[7] << 16)));
-            if (nx >= (unsigned)WIN_W * 128u || ny >= (unsigned)WIN_H * 128u)
+            if (nx >= (unsigned)WIN_W * 128u || ny >= rows_n * 128u)
                 cli_error(3, "window point (0x%04X, 0x%04X) outside the window", (unsigned)nx, (unsigned)ny);
             r1m[(0x10u + i) & 0xFFu] = nx;
             r1m[(0x40u + i) & 0xFFu] = hmul(ny, 0x100);
@@ -232,6 +238,7 @@ static unsigned render(unsigned k)
             tri(r1m, q[0], q[1], q[2], pw);
             tri(r1m, q[0], q[2], q[3], pw);
         }
+    }
     }
     return writes;
 }
@@ -262,9 +269,9 @@ static void picture(const char *name, unsigned b)
     unsigned x, y;
     FILE *f = fopen(name, "wb");
     if (!f) cli_error(2, "%s: %s", name, strerror(errno));
-    fprintf(f, "P6\n%d %d\n255\n", WIN_W, WIN_H);
+    fprintf(f, "P6\n%d %d\n255\n", 2 * WIN_W, WIN_H);   /* the ship's window, then the boss's */
     for (y = 0; y < (unsigned)WIN_H; y++)
-        for (x = 0; x < (unsigned)WIN_W; x++) {
+        for (x = 0; x < 2u * (unsigned)WIN_W; x++) {
             unsigned i = (dram[FB_STRIDE * y + 64u * b + x / 4u] >> (12u - 4u * (x & 3u))) & 15u;
             uint16_t c = i ? scene_cram[16u + i] : scene_cram[0];
             fputc(((c >> 1) & 7) * 255 / 7, f);
@@ -307,12 +314,12 @@ int main(int argc, char **argv)
     load(argv[optind], prog, 0x10000, 0);
     if (in) load(in, dram, DRAM_WORDS, 1);
     if (frame >= 0) {
-        int16_t mb[MBOX_WORDS];
-        struct attitude at;
-        int16_t wire, shards;
-        scene_test((unsigned)frame, &at, &wire, &shards);
-        scene_frame(&at, wire, shards, mb);
-        for (i = 0; i < MBOX_WORDS; i++) dram[MBOX_BASE + i] = (uint16_t)mb[i];
+        int16_t mb[MBOX_WORDS], bmb[MBOX_WORDS];
+        scene_test_mailboxes((unsigned)frame, mb, bmb);
+        for (i = 0; i < MBOX_WORDS; i++) {
+            dram[MBOX_BASE + i] = (uint16_t)mb[i];
+            dram[MBOX_BASE + 0x40u + i] = (uint16_t)bmb[i];
+        }
         if (!quiet) printf("frame %ld: view written\n", frame);
     }
     if (k >= 0) {

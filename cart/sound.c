@@ -17,7 +17,8 @@
  * Channels 2 and 3, lasers (taking turns): algorithm 4 (two pairs), modulators at multiple 2 and 3, carriers with a
  * fast decay; at each shot the channel is keyed on at 1800 Hz and its pitch falls by 1/8 a frame, key off after 12
  * frames.
- * Channel 4, enemy shots: the laser patch with the modulators at multiple 1 and 2, keyed on at 900 Hz, its pitch
+ * Channel 4, enemy shots: the laser patch with the modulators at multiple 1 and 2, keyed on at 900 Hz (the boss's at
+ * 500 Hz), its pitch
  * falling by 1/10 a frame, key off after 16 frames.
  * Channel 5, explosions: algorithm 0, operator 1 feedback 7, carrier decaying (decay rate 5 to full attenuation);
  * keyed on at 70 Hz (an enemy) or 45 Hz (the ship), its pitch falling by 1/32 a frame, key off after 40 or 90 frames.
@@ -104,7 +105,7 @@ void sound_init(void)
     PSG = 0xE7;                                    /* white noise clocked by tone channel 3 */
 }
 
-void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_boom, int ship_boom)
+void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_boom, int ship_boom, int boss_fire)
 {
     int32_t v = speed >> 8, a = 44 - (v * 2) / 3, per = 1000 - 16 * v, na;
     unsigned c;
@@ -143,9 +144,9 @@ void sound_frame(int32_t speed, int thrust, int fire, int enemy_fire, int enemy_
         freq(c, laser_f[c]);
         key(c, 1);
     }
-    if (enemy_fire) {
+    if (enemy_fire || boss_fire) {
         key(3, 0);
-        laser_f[3] = 900;
+        laser_f[3] = boss_fire ? 500u : 900u;
         laser_t[3] = 16;
         freq(3, laser_f[3]);
         key(3, 1);
