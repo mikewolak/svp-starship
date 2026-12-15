@@ -5,7 +5,8 @@
  *
  * Enemies (at most NENEMY): one is born every 40..129 frames at depth 1000, x in -250..249, y in -150..149 (the units
  * of the star field), and flies in by 3 + v / 2 units a frame (v the star speed, units a frame), weaving across by
- * 60..123 units as a sine of its own phase (150..349 phase steps of 65536 a frame); each frame its line moves 1/64 of
+ * 60..123 units as a sine of its own phase (150..349 phase steps of 65536 a frame) and up and down by 30..69 units
+ * (200..399 steps a frame), drifting -2..2 units a frame across; each frame its line moves 1/64 of
  * the way back to the centre of the view, and the view's sweep moves it as it moves the stars (x by sweep z / 25600,
  * y by sweep z / 23808, as 41 (sweep z / 1024) / 1024 and 44 (sweep z / 1024) / 1024).  It is drawn at
  * (160 + x FX[z] / 1024, 112 + y FY[z] / 1024) (the projection tables of cart/stars.c) as a sprite of 32, 24, 16 or 8
@@ -34,7 +35,7 @@
 #define SHOT_T    45
 #define ENEMY_PAT (ART_PAT + ART_ENEMY)
 
-struct enemy { int16_t x0, y0, z, amp, hp, state, cool, t, sx, sy, half; uint16_t ph, dph; };
+struct enemy { int16_t x0, y0, z, amp, yamp, vx, hp, state, cool, t, sx, sy, half; uint16_t ph, dph, ph2, dph2; };
 struct eshot { int16_t x0, y0, tx, ty, t; };
 struct shard { int16_t x, y, vx, vy, life; };
 
@@ -109,6 +110,8 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
                 e->state = 1; e->hp = 2; e->z = CRUISE_Z;
                 e->x0 = (int16_t)(rrange(500) - 250); e->y0 = (int16_t)(rrange(300) - 150);
                 e->amp = (int16_t)(60 + rrange(64)); e->ph = rnd16(); e->dph = (uint16_t)(150 + rrange(200));
+                e->yamp = (int16_t)(30 + rrange(40)); e->ph2 = rnd16(); e->dph2 = (uint16_t)(200 + rrange(200));
+                e->vx = (int16_t)(rrange(5) - 2);
                 e->cool = (int16_t)(30 + rrange(60));
                 break;
             }
@@ -132,11 +135,14 @@ void game_step(struct game *g, int32_t speed, struct bolt *bolt, const int16_t b
         t = (int16_t)(((int32_t)sweep_y * e->z) >> 10);
         e->y0 = (int16_t)(e->y0 - (e->y0 >> 6) + (((int32_t)t * 44) >> 10));
         e->ph = (uint16_t)(e->ph + e->dph);
+        e->ph2 = (uint16_t)(e->ph2 + e->dph2);
+        e->x0 = (int16_t)(e->x0 + e->vx);                 /* slow drift */
         {
-            int16_t x = (int16_t)(e->x0 + (int16_t)(((int32_t)e->amp * scene_fsin(e->ph)) >> 14)), c, b, k;
+            int16_t x = (int16_t)(e->x0 + (int16_t)(((int32_t)e->amp * scene_fsin(e->ph)) >> 14)), y, c, b, k;
             if (e->z < PASS_Z) { e->state = 0; hide(s); continue; }
             e->sx = (int16_t)(160 + (int16_t)(((int32_t)x * stars_fx[e->z]) >> 10));
-            e->sy = (int16_t)(112 + (int16_t)(((int32_t)e->y0 * stars_fy[e->z]) >> 10));
+            y = (int16_t)(e->y0 + (int16_t)(((int32_t)e->yamp * scene_fsin(e->ph2)) >> 14));
+            e->sy = (int16_t)(112 + (int16_t)(((int32_t)y * stars_fy[e->z]) >> 10));
             if (e->sx < -40 || e->sx > 360 || e->sy < -40 || e->sy > 264) { e->state = 0; hide(s); continue; }
             k = e->z < 220 ? 0 : e->z < 400 ? 1 : e->z < 650 ? 2 : 3;
             c = scene_fsin((uint16_t)(e->ph + 16384u));

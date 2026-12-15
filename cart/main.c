@@ -48,6 +48,12 @@
  * writes the mailbox of the frame after it.  A late answer is one that arrives after the vertical blank that copies
  * its frame.  A copy that ends after the vertical blank (V counter below 0xE0) is counted in dma_late.
  *
+ * Freeze record (SVP DRAM 0x30E200, read over USB): word 0 0x5354, 1 the loop count, 2 the checkpoint reached (1 wait
+ * for the blank window, 2 window open, 3 sprite table copied, 4 frame copied, 5 colours, 6 display on, 7 command
+ * issued, 8 sprites, 10 game, 11 sound, 12 next mailbox, 13 wait for the answer, 14 end), 3 an exception (crt0.s: 2
+ * bus error, 3 address error, 4 other), 4..5 its PC, 6..7 its access address, 8..9 the vertical blank count
+ * (crt0.s vint), 10 frames since the ship exploded.
+ *
  * Measurement: the time from each command to its answer in scan lines (now_lines); the largest of the last second is
  * shown as "SSP ddd L" (262 lines = one vertical blank period, 16.7 ms).  Text: sprites from a 5 x 7 font, colour 1 of
  * palette line 3: "FPS dd.d" at x 248, y 4; "SSP ddd L" at x 8, y 4.  Vertical blanks are counted by the V-interrupt
@@ -69,6 +75,7 @@
 #define SVP_STAT   (*(volatile uint16_t *)0xA15004)
 #define SVP_MBOX   ((volatile uint16_t *)0x30E000)
 #define SVP_CELL1  0x390000u
+#define DBG        ((volatile uint16_t *)0x30E200)   /* record for a freeze: see the header */
 #define VCOUNT     (*(volatile uint8_t *)0xC00008)
 #define PAD1_DATA  (*(volatile uint8_t *)0xA10003)
 #define PAD1_CTRL  (*(volatile uint8_t *)0xA10009)
@@ -357,6 +364,8 @@ int main(void)
     uint16_t k;
     (void)VDP_CTRL;
     ints_off();
+    for (i = 0; i < 16u; i++) DBG[i] = 0;
+    DBG[0] = 0x5354;
     for (i = 0; i < sizeof regs; i++) vdp_reg(i, regs[i]);
     vram_addr(0);
     for (i = 0; i < 0x8000u; i++) VDP_DATA = 0;
@@ -404,6 +413,8 @@ int main(void)
         unsigned b = k & 1u, w, band, p = period;
         uint16_t kn = (uint16_t)(k == 0xFFFFu ? 2u : k + 1u);
         uint32_t lines, vb_cmd = 0;
+        DBG[1]++;
+        DBG[2] = 1;
         for (w = 0; w < p; w++) {
             if (w == 0u) {
                 ready_vc = VCOUNT;
@@ -411,19 +422,23 @@ int main(void)
             }
             blank_flag = 0; dma_armed = 1;
             while (!blank_flag) ;           /* display off after line 215 (crt0.s hint) */
+            DBG[2] = 2;
             ints_off();
             dma_armed = 0;
             if (w == 0u) {
                 dma_ram_to_vram(sat, SAT, sizeof sat);
+                DBG[2] = 3;
                 for (band = 0; band < NBAND; band++)
                     dma_svp_to_vram(SVP_CELL1 + band * 0x2000u + 2u * b * BAND_BYTES,
                                     b * SET_BYTES + band * BAND_BYTES, BAND_BYTES);
+                DBG[2] = 4;
                 vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
                 vram_addr(HSCROLL);
                 VDP_DATA = (uint16_t)scr_left;
                 VDP_DATA = 0;
                 VDP_CTRL32 = 0x40000010u;    /* VSRAM 0: plane A */
                 VDP_DATA = (uint16_t)(-scr_top & 0x3FF);
+                DBG[2] = 5;
                 if (pal_now != pal_state) {    /* hit flash of the ship, colour of the life bar */
                     pal_now = pal_state;
                     cram_addr(2u * 17u);
@@ -444,6 +459,7 @@ int main(void)
                 dma_vc = VCOUNT;
                 if (dma_vc < 0xE0u) dma_late++;
             }
+            DBG[2] = 6;
             vdp_reg(1, REG1_ON);
             ints_on();
             if (w == 0u) {
@@ -452,9 +468,11 @@ int main(void)
                 svp_command(kn);
                 t_cmd = now_lines();
                 vb_cmd = vbl_total;
+                DBG[2] = 7;
             }
         }
         /* sprites, colours and sound of frame kn */
+        DBG[2] = 8;
         h = flight_hyper(&fl);
         g = (int16_t)(8 - (3 * (int16_t)h) / 4);   /* view coupling, eighths: 8 at cruise, 2 in full hyperspace */
         turn = (int16_t)(64 * (int16_t)p + (fl.a.roll - roll_prev) / 2 * g / 8);   /* 1/256 radian a frame, the bank */
@@ -465,18 +483,22 @@ int main(void)
         poll_svp();
         pad = gm.dead ? 0u : pad_read();      /* no control of an exploding ship */
         ship_sprites(mb, left, top, n++, h, !gm.dead, &fl, bolt, (pad & (PAD_A | PAD_B)) != 0u, &fired, bpos);
+        DBG[2] = 10; DBG[10] = (uint16_t)gm.dead;
         game_step(&gm, fl.speed, bolt, bpos, (int16_t)(left + WIN_W / 2), (int16_t)(top + WIN_H / 2), swx, swy, sat,
                   ENEMY_SPR, ESHOT_SPR, SHARD_SPR, LIFE_SPR, &ev);
         pal_state = ((gm.hit_flash & 2) ? 1u : 0u) | (gm.life <= 4 ? 2u : 0u) |
                     (gm.wire ? 4u | ((unsigned)(gm.wire >> 1) & 3u) << 3 : 0u);   /* the wire glows */
         star_tint(h);
         scr_left = left; scr_top = top;
+        DBG[2] = 11;
         sound_frame(fl.speed, (pad & PAD_C) != 0u, fired, ev.enemy_fire, ev.enemy_boom, ev.ship_boom);
         poll_svp();
         /* the flight to the frame after kn */
         for (i = 0; i < p; i++) flight_step(&fl, pad);
+        DBG[2] = 12;
         scene_frame(&fl.a, gm.wire ? 1 : 0, gm.shards, mb);
         left = (int16_t)(fl.x >> 8); top = (int16_t)(fl.y >> 8);
+        DBG[2] = 13;
         while (!answered) poll_svp();
         lines = t_ans - t_cmd;
         late = vb_ans - vb_cmd >= p;         /* answered after the blank that copies kn */
@@ -504,6 +526,7 @@ int main(void)
             ssp_lines_max = 0;
             frames = 0; vbl_base = vbl_total;
         }
+        DBG[2] = 14;
         k = kn;
     }
 }

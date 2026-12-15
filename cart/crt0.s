@@ -10,14 +10,16 @@
 vectors:
         .long   0x00FFFE00              | initial SSP
         .long   _start                  | reset PC
-        .rept   26
-        .long   trap_loop
-        .endr
+        .long   exc_bus                 | 0x08: bus error
+        .long   exc_addr                | 0x0C: address error
+        .rept   24
+        .long   exc_other               | 0x10..0x6C: illegal instruction, zero divide, CHK, TRAPV, privilege, trace,
+        .endr                           | line A, line F, reserved, spurious, levels 1..3
         .long   hint                    | 0x70: level 4 autovector, VDP H-interrupt
-        .long   trap_loop               | 0x74
+        .long   exc_other               | 0x74
         .long   vint                    | 0x78: level 6 autovector, VDP V-interrupt
         .rept   33
-        .long   trap_loop
+        .long   exc_other               | 0x7C..0xFC: level 7, TRAP 0..15, reserved
         .endr
 
         .ascii  "SEGA MEGA DRIVE "      | 0x100
@@ -91,7 +93,33 @@ hint:
         move.l  (%sp)+, %d0
         rte
 
-| V-interrupt (line 224): vertical blank count.
+| V-interrupt (line 224): vertical blank count, also copied to the record in the SVP DRAM (cart/main.c DBG).
 vint:
         addq.l  #1, vbl_total
+        move.l  vbl_total, 0x30E210
         rte
+
+| Exceptions: the record in the SVP DRAM at 0x30E200 (cart/main.c DBG) receives the exception (word 3: 2 bus error,
+| 3 address error, 4 any other), the PC of its stack frame (words 4..5) and, for bus and address errors, the access
+| address (words 6..7); then the display is switched on with a red backdrop and the 68000 stops here.
+exc_bus:
+        move.w  #0x2700, %sr
+        move.w  #2, 0x30E206
+        move.l  10(%sp), 0x30E208
+        move.l  2(%sp), 0x30E20C
+        bra.s   exc_show
+exc_addr:
+        move.w  #0x2700, %sr
+        move.w  #3, 0x30E206
+        move.l  10(%sp), 0x30E208
+        move.l  2(%sp), 0x30E20C
+        bra.s   exc_show
+exc_other:
+        move.w  #0x2700, %sr
+        move.w  #4, 0x30E206
+        move.l  2(%sp), 0x30E208
+exc_show:
+        move.w  #0x8174, 0xC00004       | display on
+        move.l  #0xC0000000, 0xC00004   | CRAM 0: red backdrop
+        move.w  #0x000E, 0xC00000
+1:      bra.s   1b
