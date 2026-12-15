@@ -125,12 +125,12 @@ exc_show:
 1:      bra.s   1b
 
 | DMA start: void dma_go(uint32_t cmd) writes the command to the VDP control port; its second word starts the DMA.
-| After a DMA whose source is the cartridge, the cartridge keeps driving the data bus with the DMA's last word until it
-| sees the 68000's next bus cycle (umdkv2-svp svp_cart.v: the data held between DMA reads), and the 68000's next
-| instruction fetch can read that word in place of the code (on the cart: illegal-instruction exceptions at the words
-| after the DMA start, from ROM and from work RAM alike).  The words after the DMA start are therefore NOP (0x4E71),
-| and cart/main.c makes the last word of each DMA from the SVP a NOP as well: either word read, a NOP runs.  The routine
-| runs from work RAM (section .data, copied there by _start).
+| After a DMA whose source is the cartridge, the cartridge keeps driving the data bus with a word of the DMA until it
+| sees the 68000's next bus cycle (umdkv2-svp svp_cart.v: the data held between DMA reads), so the 68000's first read
+| after the DMA can take that word: on the cart the prefetch made after the DMA-starting MOVE.L Dn,(An) (the word two
+| after it) came back wrong, an illegal instruction there, from ROM and from work RAM alike.  Here that word is the
+| immediate operand of ORI.B #imm,D1: whatever is read, only the scratch register D1 changes, and the cartridge has let
+| the bus go before the next fetch.  The routine runs from work RAM (section .data, copied there by _start).
         .section .data.ramcode, "awx"
         .even
         .globl  dma_go
@@ -138,8 +138,7 @@ dma_go:
         move.l  4(%sp), %d0
         movea.l #0xC00004, %a0
         move.l  %d0, (%a0)              | the DMA starts at the second word
-        nop
-        nop
+        ori.b   #0, %d1                 | its immediate: the first fetch after the DMA
         nop
         nop
         rts

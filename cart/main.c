@@ -389,13 +389,6 @@ int main(void)
     flight_init(&fl);
     game_init(&gm);
 
-    /* the halves of the SVP's buffer rows the SSP never writes (words 32..63 of each 64-word buffer): NOP, the word
-     * after each band in the cell-arranged view, read as the last word of each DMA (crt0.s dma_go) */
-    for (r = 0; r < WIN_H; r++)
-        for (i = 0; i < 32u; i++) {
-            ((volatile uint16_t *)0x300000)[128u * r + 32u + i] = 0x4E71;
-            ((volatile uint16_t *)0x300000)[128u * r + 96u + i] = 0x4E71;
-        }
     /* the first frame, synchronously; then frames 3, 4, ... in the loop */
     period = MIN_PERIOD;
     k = 2;
@@ -435,9 +428,7 @@ int main(void)
                 DBG[2] = 3;
                 for (band = 0; band < NBAND; band++)
                     dma_svp_to_vram(SVP_CELL1 + band * 0x2000u + 2u * b * BAND_BYTES,
-                                    b * SET_BYTES + band * BAND_BYTES, BAND_BYTES + 2u);   /* + a NOP word */
-                vram_addr(BLANK_PAT * 32u);  /* the word after the last band of set 1 */
-                VDP_DATA = 0;
+                                    b * SET_BYTES + band * BAND_BYTES, BAND_BYTES);
                 DBG[2] = 4;
                 vdp_reg(2, (b ? NTA1 : NTA0) >> 10);
                 vram_addr(HSCROLL);
