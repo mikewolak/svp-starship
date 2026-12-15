@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define STARS          53          /* sprites 27..79 of the 80 in H40 */
+#define STARS          44          /* sprites 27..70 of the 80 in H40 */
 #define STAR_PAT       385u        /* far, middle, near dots at 385..387 */
 #define STREAK_PAT     432u        /* streaks: 16 short (2 x 2 cells) from 432, 16 long (4 x 4) from 496, to 751 */
 
@@ -16,9 +16,11 @@
  * first stars */
 void stars_init(void);
 
-/* the field moved by `frames` frames at `speed` depth units a frame (Q8) and written as sprites first ..
+/* the field moved by `frames` frames at `speed` depth units a frame (Q8), turned by `turn` (radians Q14) about the
+ * line of flight and swept by sweep_x, sweep_y (pixels Q8) across the screen, and written as sprites first ..
  * first + STARS - 1 of the sprite table image sat (4 words a sprite; the link bits are kept); poll is called after
- * every 8 stars */
-void stars_step(unsigned frames, int32_t speed, uint16_t *sat, unsigned first, void (*poll)(void));
+ * every 16 stars */
+void stars_step(unsigned frames, int32_t speed, int16_t turn, int16_t sweep_x, int16_t sweep_y, uint16_t *sat,
+                unsigned first, void (*poll)(void));
 
 #endif

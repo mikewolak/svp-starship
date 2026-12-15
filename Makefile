@@ -59,17 +59,28 @@ $(B)/main.o: cart/main.c cart/scene.h cart/stars.h cart/flight.h cart/sound.h
 $(B)/scene.o: cart/scene.c cart/scene.h $(B)/ship.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -I$(B) -c -o $@ cart/scene.c
+# STARS_C=1: the C reference of the star loop (cart/stars.c) in place of cart/starloop.s
+ifeq ($(STARS_C),1)
+STARS_DEF = -DSTARS_C
+STARLOOP_O =
+else
+STARS_DEF =
+STARLOOP_O = $(B)/starloop.o
+endif
 $(B)/stars.o: cart/stars.c cart/stars.h cart/scene.h
 	@mkdir -p $(B)
-	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/stars.c
+	$(M68K)gcc $(M68KFLAGS) $(STARS_DEF) -c -o $@ cart/stars.c
+$(B)/starloop.o: cart/starloop.s
+	@mkdir -p $(B)
+	$(M68K)gcc -m68000 -c -o $@ cart/starloop.s
 $(B)/flight.o: cart/flight.c cart/flight.h cart/scene.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/flight.c
 $(B)/sound.o: cart/sound.c cart/sound.h
 	@mkdir -p $(B)
 	$(M68K)gcc $(M68KFLAGS) -c -o $@ cart/sound.c
-$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(B)/flight.o $(B)/sound.o cart/cart.ld
-	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(B)/flight.o $(B)/sound.o -lgcc
+$(B)/m68k.bin: $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o cart/cart.ld
+	$(M68K)gcc -m68000 -nostdlib -T cart/cart.ld -o $(B)/m68k.elf $(B)/crt0.o $(B)/main.o $(B)/scene.o $(B)/stars.o $(STARLOOP_O) $(B)/flight.o $(B)/sound.o -lgcc
 	$(M68K)objcopy -O binary $(B)/m68k.elf $@
 $(B)/cart.raw: $(B)/m68k.bin cart/demo.s cart/common.inc $(B)/addr.inc $(B)/model.inc $(B)/iram.inc
 	$(SSP16AS) asm -I $(B) -b $(B)/m68k.bin -l $(B)/demo.lst -o $@ cart/demo.s
