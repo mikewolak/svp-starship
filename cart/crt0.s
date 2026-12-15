@@ -125,13 +125,13 @@ exc_show:
 1:      bra.s   1b
 
 | DMA start: void dma_go(uint32_t cmd) writes the command to the VDP control port; its second word starts the DMA.
-| After a DMA whose source is the cartridge, the cartridge keeps driving the data bus with a word of the DMA until it
-| sees the 68000's next bus cycle (umdkv2-svp svp_cart.v: the data held between DMA reads), so the 68000's first read
-| after the DMA can take that word: on the cart the prefetch made after the DMA-starting MOVE.L Dn,(An) (the word two
-| after it) came back wrong, an illegal instruction there, from ROM and from work RAM alike.  Here that word is the
-| immediate operand of ORI.B #imm,D1: whatever is read, only the scratch register D1 changes, and the cartridge has let
-| the bus go before the next fetch.  The routine runs from work RAM (section .data, copied there by _start).
-        .section .data.ramcode, "awx"
+| It runs from the cartridge (section .text): the 68000's fetch pulses during a DMA then address the cartridge, and
+| svp_cart.v (umdkv2-svp) keeps the DMA data on the bus through them; fetches to work RAM there end that hold and the
+| VDP reads the undriven bus as 0xFFFF (blocks of colour 15 on the cart, with this routine in work RAM).
+| The 68000's first fetch after a DMA from the cartridge can come back wrong (on the cart: illegal instructions at the
+| word two after the DMA-starting MOVE.L Dn,(An)).  Here that word is the immediate operand of ORI.B #imm,D1: whatever
+| is read, only the scratch register D1 changes.
+        .text
         .even
         .globl  dma_go
 dma_go:
