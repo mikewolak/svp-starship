@@ -5,7 +5,7 @@
 #                 (gen/check.log)
 #   make shots    Genesis Plus GX through lrshot: frames SHOT_FRAMES as PPM and PNG, the 68000's FPS read from its
 #                 work RAM (gen/shots.log)
-VERSION   = 1.0.0
+VERSION   = 1.1.0
 # External tools (README section 7): the SSP1601 assembler (make all), the m68k-elf cross compiler prefix (make all),
 # the Genesis Plus GX libretro core (make shots only).  Override on the command line, e.g. make SSP16AS=/path/ssp16as
 SSP16AS  ?= $(HOME)/ssp16as/ssp16as

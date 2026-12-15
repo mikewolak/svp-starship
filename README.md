@@ -1,6 +1,6 @@
 # SVP Starship Cartridge for the Sega Mega Drive
 
-A flat-shaded low-polygon starship flies through a 3D star field at 60 frames a second. The SVP's Samsung SSP1601 DSP draws the ship. The 68000 runs the star field, the enemies, the flight model and the sound.
+A flat-shaded low-polygon starship flies through a 3D star field at 60 frames a second. The SVP's Samsung SSP1601 DSP draws the ship and a boss. The 68000 runs the star field, the enemies, the flight model and the sound.
 
 <p align="center"><img src="docs/img/fig1_hyperspace.png" width="960" alt="The starship in hyperspace with radial star streaks and laser bolts"></p>
 <p align="center"><sub><b>Figure 1.</b> Hyperspace with the lasers firing. Genesis Plus GX, frame 380 of a scripted run, enlarged 3 times without interpolation.</sub></p>
@@ -15,12 +15,16 @@ A flat-shaded low-polygon starship flies through a 3D star field at 60 frames a 
 | Ship model | 7 convex parts, 41 faces |
 | Ship window | 128 x 96 pixels, drawn by the SSP, moved over the screen by plane scrolling |
 | Ship shading | Flat, one directional light, 4 x 4 ordered dither, hull and trim ramps |
-| Star field | 36 sprites, flight into depth, streaks in hyperspace |
+| Star field | 36 sprites, flight into depth, streaks in hyperspace. 12 sprites while the boss is up |
 | Enemies | Up to 3 raiders, pre-rendered sprites in 5 bank angles and 4 sizes |
+| Boss | A dreadnought of 15 convex parts and 82 faces, drawn by the SSP in a 128 x 64 window on plane B |
+| Boss arrival | After 8 kills, then after every further 12 kills |
+| Boss weapons | Two turrets firing in turn every 40 frames. A spread of 3 shots from the core every 180 frames |
+| Boss damage | 40 laser hits in its core. It then breaks up as wireframe, then as shards, under explosions |
 | Weapons | Twin wing-tip lasers. Enemy plasma shots |
 | Death | 30 frames of green wireframe, then the ship breaks into tumbling triangle shards |
-| Sound | YM2612 engine, lasers, enemy shots and explosions. PSG noise for thrust and explosions |
-| SSP time a frame | 116,114 cycles at most (5.0 ms at 23.01 MHz), in a wireframe frame |
+| Sound | YM2612 engine, lasers, enemy shots, boss shots and explosions. PSG noise for thrust and explosions |
+| SSP time a frame | 272,675 cycles at most (11.85 ms at 23.01 MHz), with the boss in shards |
 
 ## 2 Controls
 
@@ -48,7 +52,14 @@ Pad 1, 3 buttons.
 
 At reset the SSP copies its program from the ROM into its internal program RAM. It then runs only from that RAM. The ROM supplies data: the part records and five tables.
 
-For each command the SSP reads the mailbox, clears its frame buffer and draws the 7 parts in their table order.
+Each command has two passes.
+
+| Pass | Mailbox | Frame rows | Parts |
+|---|---|---|---|
+| Ship | DRAM word 0x7000 | 96 rows, words 0 to 31 of the buffer | 7 |
+| Boss, when mailbox word 19 is set | DRAM word 0x7040 | 64 rows, words 32 to 63 of the buffer | 15 |
+
+In each pass the SSP reads its mailbox, clears its window and draws the parts in their table order. The part count is a mailbox word.
 
 | Step | Work |
 |---|---|
@@ -75,31 +86,38 @@ The mailbox also selects two other modes.
 | Hyperspace | Stars become radial streak sprites in 16 directions and turn blue. The field follows the ship's bank and turns, less so at full speed |
 | Enemies | Raiders weave, drift back toward the centre of the view and fire at the ship's position while they are on the screen |
 | Hits | A bolt hits a raider that it overlaps within 300 units of depth. A plasma shot hits a ship that has not moved away from its target point |
+| Boss | The boss comes down from above the screen in 120 frames, then drifts and turns. Its view is one of 256 poses from a ROM table (`tools/mkposes.c`), so the 68000 copies 14 mailbox words a frame. Its core pulses and flashes on a hit. Raiders wait while it is up |
+| Boss hits | A bolt late in its flight (distance factor under 224) within 24 x 16 pixels of the core is a hit. Bolts converge ahead of the ship's nose, so the ship climbs toward the core to hit it |
 | Sound | The 68000 writes the YM2612 and the PSG itself. The Z80 is stopped with its bus requested |
 
-Each frame the 68000 copies the sprite table and the SSP's 6 KB window by DMA in the vertical blank. The display is switched off after line 215 to lengthen the blank. The DMA reads the SVP's cell-arranged view at 0x390000, which delivers the pixels in pattern order.
+Each frame the 68000 copies the sprite table and the SSP's 6 KB ship window by DMA in the vertical blank. The display is switched off after line 207 to lengthen the blank. The DMA reads the SVP's cell-arranged view at 0x390000, which delivers the pixels in pattern order.
 
-The DMA is started from the cartridge, never from work RAM. The first 68000 instruction fetch after a DMA from the UMDKv2 SVP cartridge can return a wrong word. In `dma_go` (`cart/crt0.s`) that word is the operand of an `ORI.B #imm,D1`, so it can only change a scratch register.
+The boss window (4 KB) is copied a quarter a frame, 1 KB at a time, into one of two pattern sets. Plane B switches to the new set after the fourth quarter. A boss picture is therefore shown 4 frames after the SSP draws it.
+
+The DMA is started from the cartridge, never from work RAM. The first two 68000 instruction fetches after a DMA from the UMDKv2 SVP cartridge can return wrong words. In `dma_go` (`cart/crt0.s`) those two words are the immediate operand of an `ORI.L #imm,D1`, so they can only change a scratch register.
 
 ### 4.3 Memory Map
 
 | Space | Address | Content |
 |---|---|---|
-| SSP program memory | 0x0000 to 0x03BE | Program, in internal RAM |
+| SSP program memory | 0x0000 to 0x03DF | Program, in internal RAM |
 | SSP program memory | 0x03F4 to 0x03FF | Line pixel words and span masks, in internal RAM |
 | SSP program memory | 0x0400 | Start-up and loader, in ROM |
 | SSP program memory | 0x6800 to 0x6BFF | Dither table QW, 4 rows of 256, in ROM |
 | SSP program memory | 0x6C00 to 0x6FFF | Image of the program, in ROM |
 | SSP program memory | 0x7000 to 0x70FF | Reciprocal table, RECIP[n] = 32768 / n, in ROM |
-| SSP program memory | 0x7100 to 0x7307 | Part index and part records, in ROM |
+| SSP program memory | 0x7100 to 0x771A | Part index and part records of the ship and the boss, in ROM |
 | SSP program memory | 0x7800 to 0x79FF | Sine table and shard directions, in ROM |
 | SVP DRAM | 0x180000 to 0x182FFF | Frame area, 96 rows of 128 words. 68000 address 0x300000 |
-| SVP DRAM | 0x187000 to 0x187018 | Mailbox, 25 words. 68000 address 0x30E000 |
+| SVP DRAM | 0x187000 to 0x18702B | Ship mailbox, 44 words. 68000 address 0x30E000 |
+| SVP DRAM | 0x187040 to 0x18706B | Boss mailbox, 44 words. 68000 address 0x30E080 |
 | SVP DRAM | 0x187100 to 0x18710F | Freeze record of the 68000. 68000 address 0x30E200 |
 | VRAM | 0x0000 and 0x1800 | Pattern sets of the two frame buffers, 192 patterns each |
 | VRAM | 0x3000 to 0x5E00 | Blank, star, flame, bolt and font patterns, streaks |
 | VRAM | 0x5F00 | Enemy, shot, shard, flash and life bar patterns |
-| VRAM | 0xC000, 0xD000, 0xE000 | Plane A name tables of the two buffers, plane B |
+| VRAM | 0x7800 and 0x8800 | Boss pattern sets, 128 patterns each |
+| VRAM | 0xA000, 0xB000 | Plane B name tables of the two boss sets |
+| VRAM | 0xC000, 0xD000, 0xE000 | Plane A name tables of the two buffers, plane B without the boss |
 | VRAM | 0xF000, 0xF400 | Sprite table, scroll table |
 
 Buffer 0 starts at word offset 0 of each frame-area row. Buffer 1 starts at word offset 64.
@@ -127,6 +145,12 @@ An exception also switches the display on with a red backdrop.
 <p align="center"><img src="docs/img/fig4_wire.png" width="640" alt="The ship as a green wireframe"> <img src="docs/img/fig5_shards.png" width="640" alt="The ship broken into triangle shards"></p>
 <p align="center"><sub><b>Figure 3.</b> Left: the ship as a wireframe, 22 frames after its life ran out. Right: the shards 12 frames after the break. Genesis Plus GX, frames 680 and 700, enlarged 2 times.</sub></p>
 
+<p align="center"><img src="docs/img/fig6_boss.png" width="640" alt="The ship climbing toward the boss with its lasers hitting the core"></p>
+<p align="center"><sub><b>Figure 4.</b> The ship climbs toward the boss and hits its core. The bar at the top is the boss's, the bar at the bottom the ship's. Genesis Plus GX, frame 900, enlarged 2 times.</sub></p>
+
+<p align="center"><img src="docs/img/fig7_death.png" width="960" alt="The ship shot down by the boss: green wireframe, then triangle shards in three frames"></p>
+<p align="center"><sub><b>Figure 5.</b> The ship shot down by the boss. Top left: the wireframe, with the boss's spread of 3 shots. The other three: the shards as they spread. Genesis Plus GX, frames 1150, 1176, 1180 and 1186, enlarged 2 times. The emulator's SSP runs at about 1 / 1.7 of the cartridge's speed, so its frame rate falls during the boss fight.</sub></p>
+
 ## 5 Fixed-Point Arithmetic
 
 | Quantity | Format |
@@ -143,16 +167,32 @@ The projection maps the model radius to 68 pixels. The ship's centre is pixel (6
 
 | Platform | Measurement | Value |
 |---|---|---|
-| ssp16sim | Frames equal to the reference model | 709 of 709 |
-| ssp16sim | Cycles a frame | 116,114 at most |
-| Genesis Plus GX | Frame rate over 9,000 frames with repeated deaths | 60.0 frames a second |
-| Genesis Plus GX | 68000 work a frame | Ready for the vertical blank by line 195 at most. The limit is line 212 |
-| UMDKv2 SVP cartridge, image svp-rc1 | Frames shown against vertical blanks | 18,401 in 18,402 |
-| UMDKv2 SVP cartridge, image svp-rc1 | Exceptions in the freeze record | None in 18,401 frames |
+| ssp16sim | Frames equal to the reference model | 874 of 874 |
+| ssp16sim | Cycles a frame | 272,675 at most (11.85 ms), the boss in shards with the ship. Mean 76,138 |
+| Genesis Plus GX | Frame rate over 9,000 frames with repeated deaths, no boss | 60.0 frames a second |
+| Genesis Plus GX | Frame rate in the boss fight | 30 to 60 frames a second. The emulator's SSP is about 1.7 times slower than the cartridge's |
+| Genesis Plus GX | End of the frame copy in the boss fight | Line 251 at most. No late copy |
+| Genesis Plus GX | 68000 work a frame | Ready for the vertical blank by line 195 at most. The limit is line 204 |
+| UMDKv2 SVP cartridge, image svp-rc1, version 1.0.0 | Frames shown against vertical blanks | 18,401 in 18,402 |
+| UMDKv2 SVP cartridge, image svp-rc1, version 1.0.0 | Exceptions in the freeze record | None in 18,401 frames |
+| UMDKv2 SVP cartridge, image svp-rc1, version 1.1.0 | Freeze record read every 2 minutes over 5 h 4 min of play with the boss | No exception, no stall |
+| UMDKv2 SVP cartridge, image svp-rc1, version 1.1.0 | Frame rate in the boss fight | Untested |
 
 ## 7 Checks
 
-1. `make check` runs ssp16sim on the cartridge image for each of the 709 tests in `CHECK_FRAMES`. They cover 512 scripted attitudes, 125 attitudes at the limits, 8 wireframe frames and 64 shard frames.
+`make check` covers 874 tests, listed in `CHECK_FRAMES`.
+
+| Tests | Content |
+|---|---|
+| 512 | Scripted attitudes of the ship |
+| 125 | Ship attitudes at the limits |
+| 8 | Ship wireframe frames |
+| 64 | Ship shard frames |
+| 125 | Boss attitudes on a 5 x 5 x 5 grid, the ship level |
+| 8 | Boss wireframe frames |
+| 32 | Boss shard frames |
+
+1. ssp16sim runs the cartridge image for each test.
 2. For each test, the reference model tref renders the same mailbox.
 3. The two 128 KB DRAM images are compared word for word.
 4. The summary goes to `gen/check.log`.
@@ -178,7 +218,8 @@ The projection maps the model radius to 68 pixels. The ship's centre is pixel (6
 
 | Tool | Function |
 |---|---|
-| `mkmodel` | Builds the ship from its convex parts and orients its faces outward. Writes the ROM tables, the engine and gun points for the 68000 and the program include |
+| `mkmodel` | Builds the ship and the boss from their convex parts and orients their faces outward. Writes the ROM tables, the engine, gun and turret points for the 68000 and the program include |
+| `mkposes` | Writes the boss mailbox for each of its 256 poses (`gen/boss_poses.h`), from `cart/scene.c` |
 | `mkart` | Renders the raider, shots, shards, flash and life bar into sprite patterns |
 | `mkrom` | Pads the image and writes the ROM end and the header checksum |
 | `tref` | Bit-exact reference model of the SSP program. Writes mailboxes, DRAM images and pictures |
@@ -197,4 +238,4 @@ Each tool accepts `--help` and `--version`.
 | Star field algorithm | Mike Wolak, EPROM Foundry Inc., project Blitz99, boot-screen star field | GPL-3.0 |
 | `tools/include/libretro.h` | The RetroArch team, libretro API | MIT (notice in the file) |
 | svpdoc.txt, referenced in comments | Grazvydas Ignotas, in Genesis Plus GX `core/cart_hw/svp/` | As Genesis Plus GX |
-| Figures 1 to 3 | Screens of the cartridge in Genesis Plus GX, captured by lrshot | GPL-3.0 (this repository) |
+| Figures 1 to 5 | Screens of the cartridge in Genesis Plus GX, captured by lrshot | GPL-3.0 (this repository) |
